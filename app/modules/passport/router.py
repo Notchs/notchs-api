@@ -18,6 +18,7 @@ from app.modules.passport.schemas import (
     CategoryPlacesOut,
     CityNotchsOut,
     DeleteMeIn,
+    HomeOut,
     MeOut,
     MeUpdate,
     NotchOut,
@@ -113,6 +114,16 @@ async def set_photo(
 @router.delete("/photo", response_model=CustomResponse[MeOut], summary="Remove my profile picture")
 async def remove_photo(user: CurrentUser, passport: PassportDep) -> CustomResponse[MeOut]:
     return CustomResponse(message="Removed.", data=await passport.remove_photo(user))
+
+
+@router.get(
+    "/home",
+    response_model=CustomResponse[HomeOut],
+    summary="My home page: Notchs this month, rank, the place I'm closest to Regular at, "
+    "and a place trending near me I haven't been to",
+)
+async def home(user: CurrentUser, passport: PassportDep) -> CustomResponse[HomeOut]:
+    return CustomResponse(message="OK", data=await passport.home(user))
 
 
 @router.get(
