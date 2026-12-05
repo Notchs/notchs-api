@@ -1,9 +1,11 @@
 """The customer's passport on the website: who they are, their Notchs and the monthly reward."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 from redis.asyncio import Redis
-from sqlalchemy import update
+from redis.exceptions import RedisError
+from sqlalchemy import Row, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.storage import PhotoStorage, StorageError
@@ -13,8 +15,9 @@ from app.core import rate_limit
 from app.core.logging import get_logger
 from app.modules.consents.models import Consent, ConsentChannel, ConsentPurpose
 from app.modules.consents.service import record_user_consent
+from app.modules.leaderboards.service import LeaderboardService, Period
 from app.modules.locations.models import Area, City
-from app.modules.passport import rewards
+from app.modules.passport import home, rewards
 from app.modules.passport.exceptions import (
     PassportAreaInvalidException,
     PassportBirthDateInvalidException,
@@ -29,8 +32,12 @@ from app.modules.passport.schemas import (
     AreaNotchsOut,
     CategoryPlacesOut,
     CityNotchsOut,
+    HomeOut,
+    HomePlaceOut,
+    HomeRankOut,
     MeOut,
     MeUpdate,
+    NextStepOut,
     NotchOut,
     PlaceRef,
     RewardOut,
@@ -42,11 +49,22 @@ from app.modules.users.age import MIN_AGE, age_on, age_range
 from app.modules.users.consent import BIRTHDAY_CONSENT_TEXT, BIRTHDAY_CONSENT_VERSION
 from app.modules.users.models import User
 from app.modules.users.photos import CONTENT_TYPE, PhotoInvalidError, clean_photo, photo_key
+from app.modules.venues.repository import VenueRepository
 
 logger = get_logger(__name__)
 
 MAX_PHOTOS_PER_HOUR = 10
 OLDEST_BIRTH_DATE = date(1900, 1, 1)
+
+
+def _home_place(row: Row[Any]) -> dict[str, Any]:
+    return {
+        "venue_code": row.venue_code,
+        "name": row.name,
+        "area": row.area,
+        "niche": row.category,
+        "colour": niche_of(row.category).colour,
+    }
 
 
 def _month_bounds(day: date) -> tuple[date, date]:
@@ -301,3 +319,68 @@ class PassportService:
             eligible=new_cafes >= rewards.NEW_CAFES_NEEDED,
             value_rupees=rewards.REWARD_VALUE_RUPEES,
         )
+
+    async def home(self, user: User, now: datetime | None = None) -> HomeOut:
+        """The home page in one call (passport/home.py has the rules)."""
+        now = now or datetime.now(UTC)
+        today = ist_date(now)
+        start, end = _month_bounds(today)
+        closest = await self.repository.closest_to_regular(user.id, home.REGULAR_FROM)
+        return HomeOut(
+            month=start.strftime("%Y-%m"),
+            notchs_this_month=await self.repository.notches_between(user.id, start, end),
+            rank=await self._home_rank(user, now),
+            next_step=(
+                NextStepOut(
+                    **_home_place(closest), visits=closest.visits, regular_at=home.REGULAR_FROM
+                )
+                if closest is not None
+                else None
+            ),
+            unnotched=await self._unnotched(user, today),
+        )
+
+    async def _home_rank(self, user: User, now: datetime) -> HomeRankOut | None:
+        """This month's rank in their home city. Redis being down only hides the rank: the
+        rest of the home page still loads."""
+        if user.city_id is None or self.redis is None:
+            return None
+        try:
+            rank = await LeaderboardService(self.redis).rank_of(
+                user.city_id, user.id, Period.MONTH, now=now
+            )
+        except RedisError:
+            logger.warning("Leaderboard unavailable; home page for %s shows no rank", user.id)
+            return None
+        if rank is None:
+            return None
+        city = await self.session.get(City, user.city_id)
+        if city is None:
+            return None
+        return HomeRankOut(rank=rank.rank, city=PlaceRef(id=city.id, name=city.name))
+
+    async def _unnotched(self, user: User, today: date) -> HomePlaceOut | None:
+        if user.city_id is None:
+            return None
+        tied = await self.repository.trending_not_visited(
+            user.id,
+            user.city_id,
+            since=today - timedelta(days=home.TRENDING_DAYS - 1),
+            until=today,
+            min_customers=home.TRENDING_MIN_CUSTOMERS,
+            limit=home.TRENDING_CANDIDATES,
+        )
+        if not tied:
+            return None
+        # Equal on customers: the one higher on the map wins (names keep it stable after that).
+        scores = await VenueRepository(self.session).visit_scores([row.id for row in tied], today)
+        best = min(
+            tied,
+            key=lambda row: (
+                -(scores[row.id].points if row.id in scores else 0),
+                -(scores[row.id].customers if row.id in scores else 0),
+                row.name,
+                str(row.id),
+            ),
+        )
+        return HomePlaceOut(**_home_place(best))

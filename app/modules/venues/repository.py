@@ -12,6 +12,16 @@ from app.modules.venues.founding import next_founding_no
 from app.modules.venues.models import Venue, VenueStatus
 from app.modules.venues.ranking import Score
 
+# Places the public map may show: live, shown on Discover by their owner, located, not deleted.
+# The passport's home page suggests places from this same set, so the two always agree.
+ON_MAP: tuple[ColumnElement[bool], ...] = (
+    Venue.deleted_at.is_(None),
+    Venue.status == VenueStatus.COUNTER_LIVE,
+    Venue.visible_on_discover.is_(True),
+    Venue.latitude.is_not(None),
+    Venue.longitude.is_not(None),
+)
+
 
 class VenueRepository(BaseRepository[Venue]):
     """Reads skip soft-deleted venues. Uniqueness checks include them, like the DB constraints."""
@@ -96,8 +106,8 @@ class VenueRepository(BaseRepository[Venue]):
     async def list_on_map(
         self, city_id: uuid.UUID, *, category: str | None, limit: int
     ) -> Sequence[Row]:
-        """Places the public map may show: live, shown on Discover by their owner, located,
-        not deleted. Only the columns a pin needs, with the area's name."""
+        """Places the public map may show (`ON_MAP`). Only the columns a pin needs, with the
+        area's name."""
         query = (
             select(
                 Venue.id,
@@ -110,14 +120,7 @@ class VenueRepository(BaseRepository[Venue]):
                 Area.name.label("area"),
             )
             .outerjoin(Area, Area.id == Venue.area_id)
-            .where(
-                Venue.deleted_at.is_(None),
-                Venue.city_id == city_id,
-                Venue.status == VenueStatus.COUNTER_LIVE,
-                Venue.visible_on_discover.is_(True),
-                Venue.latitude.is_not(None),
-                Venue.longitude.is_not(None),
-            )
+            .where(*ON_MAP, Venue.city_id == city_id)
             .order_by(Venue.name, Venue.id)
             .limit(limit)
         )

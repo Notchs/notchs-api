@@ -143,6 +143,41 @@ class RewardOut(BaseSchema):
     value_rupees: int
 
 
+class HomePlaceOut(BaseSchema):
+    venue_code: str
+    name: str
+    area: str | None
+    # The kind of place ("cafe", "turf_gym"...) and its colour, as in `NotchOut`.
+    niche: str
+    colour: str
+
+
+class NextStepOut(HomePlaceOut):
+    """Shown as "2 more visits to become the Regular here": `regular_at - visits` to go."""
+
+    visits: int
+    regular_at: int
+
+
+class HomeRankOut(BaseSchema):
+    """This month's rank in the customer's home city."""
+
+    rank: int
+    city: PlaceRef
+
+
+class HomeOut(BaseSchema):
+    """The passport's home page in one call. Each part is null when there is nothing real to
+    show: no Notch this month (rank), no place short of Regular (next_step), or no place in
+    their city trending this week that they haven't been to (unnotched)."""
+
+    month: str
+    notchs_this_month: int
+    rank: HomeRankOut | None
+    next_step: NextStepOut | None
+    unnotched: HomePlaceOut | None
+
+
 class PhoneChangeOut(BaseSchema):
     """Send `message` to Notchs on WhatsApp from the new number (the link pre-types it)."""
 
