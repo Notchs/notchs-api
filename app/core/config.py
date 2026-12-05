@@ -157,6 +157,9 @@ class Settings(BaseSettings):
     WHATSAPP_SWEEP_INTERVAL_SECONDS: float = 60
     # How often leaderboards are rebuilt from the ledger, from startup on. 0 turns it off.
     LEADERBOARD_REBUILD_INTERVAL_SECONDS: float = 3600
+    # Run the job worker (emails) inside the API. Set false when it runs as its own process
+    # (`python -m app.jobs.worker`); running both is also safe.
+    JOBS_WORKER_IN_API: bool = True
 
     @field_validator("REDIS_URL")
     @classmethod
@@ -203,6 +206,9 @@ class Settings(BaseSettings):
             raise ValueError(f"JWT_SECRET must be at least {MIN_JWT_SECRET_LENGTH} characters")
         if self.TOTP_ENCRYPTION_KEY.get_secret_value() == INSECURE_DEV_TOTP_KEY:
             raise ValueError("TOTP_ENCRYPTION_KEY must be set to a real Fernet key")
+        if self.DEBUG:
+            # Debug mode answers a crash with the full stack trace, skipping our error handler.
+            raise ValueError("DEBUG is only allowed in local and development")
         if self.TURNSTILE_DISABLED:
             raise ValueError("TURNSTILE_DISABLED is only allowed in local and development")
         if self.SMTP_HOST:
