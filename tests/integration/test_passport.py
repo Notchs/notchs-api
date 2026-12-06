@@ -66,7 +66,9 @@ async def test_me_after_a_scan(api: AsyncClient, db, redis, bot_under_test) -> N
     assert data["totals"] == {"notches": 1, "places": 1, "points": 12}
     assert data["city"]["id"] == str(venue.city_id)
     assert data["is_public"] is False and data["show_instagram_to_venues"] is False
-    assert user.phone_e164 not in str(data)
+    # Their own number, only in their own profile (team decision, 18 Nov 2026).
+    assert data["phone"] == user.phone_e164
+    assert str(data).count(user.phone_e164) == 1
 
 
 async def test_update_name_area_theme_and_instagram(api: AsyncClient, db, redis) -> None:
@@ -181,7 +183,7 @@ async def test_only_my_own_counted_notches(api: AsyncClient, db, redis) -> None:
     someone_else = await add_customer(db)
     await ledger_visit(db, someone_else, venue, 12)
     revoked = await ledger_visit(db, user, venue, 12)
-    revoked.status = VisitStatus.REVOKED
+    revoked.status, revoked.revoked_reason = VisitStatus.REVOKED, "Fraud (test)"
     await db.commit()
     cookies = await logged_in(api, db, redis, user)
 

@@ -12,6 +12,7 @@ notchs-api/
 │   ├── cli.py                  # python -m app.cli: seed, create-admin, admin-link
 │   ├── api/
 │   │   └── router.py           # Registers every module router under /api/v1
+│   ├── jobs/                   # Background jobs on Redis: queue, worker, the email job
 │   ├── core/                   # Cross-cutting concerns
 │   │   ├── config.py           # Settings (env / .env)
 │   │   ├── logging.py          # Logging setup
@@ -45,7 +46,7 @@ notchs-api/
 │       ├── tags/               # Tags (admins only), venue tags and items, "What did you try?"
 │       ├── users/              # Customers (model only)
 │       ├── venue_applications/ # "Apply as a venue" form + admin review (approve/reject)
-│       ├── venues/             # Venues, venue members, counter phone pairing and display
+│       ├── venues/             # Venues, venue members, counter phone pairing and display, the public map
 │       └── whatsapp/           # WhatsApp: messages table, sender, webhook, processing
 ├── alembic/                    # Database migrations
 ├── tests/                      # Mirrors app/ layout
@@ -93,7 +94,14 @@ docker compose up --build
 This starts the API (with hot reload) against the database in `.env` (shared Neon DB), plus
 your own Redis container. The API refuses to start if it cannot reach either.
 
-- API docs: http://localhost:8000/docs (disabled in production)
+- API docs: http://localhost:8000/docs (disabled in production). The search box finds endpoints
+  by path, name, method or section (`login`, `/me`, `claims`). To try endpoints as someone, run
+  their login endpoint on the page first: the browser keeps the login cookie and sends it with
+  every later call, and 🔒 shows which login an endpoint needs. The page's top explains each
+  login (admin, venue, customer, counter phone). Built in `app/core/api_docs.py`.
+  To be a test customer there, log in as an admin and use `POST /dev/login-as-customer` with
+  their number (admins only, never in production; the number must belong to an active customer
+  who has agreed). It runs the real login-link path, with the same 3-links-per-15-minutes limit.
 - Liveness: `GET /api/v1/health` · Readiness (checks DB and Redis): `GET /api/v1/health/ready`
 
 ### Editor (VS Code)
@@ -153,6 +161,11 @@ Rules for the shared DB:
   `alembic downgrade` against it by hand. To undo a change, write a new forward migration.
 - Work in your own `dev_<name>` schema and never touch anyone else's.
 - Add columns as nullable or with a default first, so teammates' running code keeps working.
+- A record's state is a `status` column (text + CHECK, e.g. `active` / `disabled`), never an
+  `is_active` flag. Settings people choose (`is_public`, `visible_on_discover`) stay booleans,
+  and "when" columns (`revoked_at`, `disabled_at`) sit next to the status.
+- Backfills use real rows only. When old rows can't know a value (who removed a Notch before it
+  was recorded), leave it empty or say "Not recorded (before migration 0012)"; never make it up.
 - Never use the `neondb_owner` login in `.env`. The app connects as `notchs_app` and Alembic as
   `notchs_migrator`.
 
@@ -172,6 +185,7 @@ Rules for the shared DB:
 | `admin_users` | `admin_user_code` | `ADM` |
 | `venue_applications` | `application_code` | `APP` |
 | `visit_claims` | `claim_code` | `CLM` |
+| `admin_roles` | `admin_role_code` | `ROL` |
 
 Add a row here when a new table gets a code. A prefix is never reused or changed.
 
@@ -193,6 +207,30 @@ point at a different Redis.
 docker compose exec redis redis-cli            # inspect keys
 docker compose exec redis redis-cli FLUSHDB    # wipe your local Redis
 ```
+
+## Background jobs (emails)
+
+Every email goes through a job queue on Redis (`app/jobs/`): a request only queues it, and the
+job worker sends it. So an email survives a restart and is retried when Resend fails.
+
+- **Where the worker runs:** inside every API server by default (`JOBS_WORKER_IN_API=true`), so
+  deploying needs nothing extra. It can also run on its own: `python -m app.jobs.worker` (or
+  `docker compose --profile worker up worker`), then set `JOBS_WORKER_IN_API=false` on the API.
+  Running both is safe.
+- **Each job once:** the `jobs` stream is read by one consumer group, so however many workers run,
+  each job goes to one of them.
+- **Retries:** a failed job is tried again after 1, 2, 4, 8 and 16 minutes, then dropped with an
+  error in the log. A job a stopped worker had taken is picked up by another on the same schedule.
+- **Never twice:** a done job keeps a marker for a day and is never run again, and Resend gets the
+  job id as its `Idempotency-Key`, so a retry after a lost answer sends nothing new.
+- **No personal data left behind:** a job is deleted from Redis once done or dropped, and the log
+  shows job ids only, never addresses or email text.
+- **Redis down:** the email is sent at once instead of queued, so it is not lost.
+- **A new kind of job:** write an `async def handler(payload, job_id)`, add it to
+  `app/jobs/handlers.py`, and queue it with `app.jobs.queue.enqueue(redis, kind, payload)`.
+
+The admin panel's "send a test email" is the one exception: it sends straight away, because its
+job is to show whether Resend works right now.
 
 ## Auth, email, CAPTCHA and WhatsApp settings
 
@@ -220,6 +258,7 @@ production refuse to start until the real values are set.
 | `WHATSAPP_PUBLIC_NUMBER` | The number customers message, digits with the country code (e.g. `15556755530`, the test number). Counter phones put it in their scan QR. Required in production. |
 | `WHATSAPP_STAMP_IMAGE_URL` | Optional public https image sent with a stamp. Unset: the stamp is a text message. |
 | `WHATSAPP_SWEEP_INTERVAL_SECONDS` | How often the API retries incoming messages left unhandled (default `60`; `0` turns it off). |
+| `JOBS_WORKER_IN_API` | `true` (default): the API runs the job worker that sends emails. Set `false` only when the worker runs as its own process. |
 
 ### Sessions (for the frontends)
 
@@ -253,7 +292,7 @@ read them in Mailpit at http://localhost:8025 (`EMAIL_DRY_RUN=false`, `SMTP_HOST
 
 | Endpoint | Body | Notes |
 |---|---|---|
-| `POST /venue-applications/email/send-code` | `{email, turnstile_token}` | Emails a 6-digit code (10 minutes). One resend per minute. |
+| `POST /venue-applications/email/send-code` | `{email, turnstile_token}` | Emails a 6-digit code (10 minutes). One resend per minute. An email already in use gets no code: `409 applications.pending` (application under review) or `409 applications.email_registered` (has a venue login). After 5 such answers in an hour a connection gets `429 applications.check_rate_limited`. |
 | `POST /venue-applications/email/verify` | `{email, code}` | Returns `verification_token` (30 minutes). |
 | `POST /venue-applications` | the form + `verification_token` | `201 {application_code}`. Fields: `venue_name`, `category`, `city_id`, `google_maps_url`, `contact_name`, `phone`; optional `landmark`, `latitude` + `longitude`, `notes`. |
 
@@ -296,6 +335,11 @@ or turns them off (which logs them out at once); `POST /{ADM-code}/link` emails 
 can remove their own admin access and there is always an active admin. The CLI below is only
 needed for the very first admin.
 
+Each admin has a `status`: `invited` until they use their set-password link, then `active`, or
+`disabled` when turned off (with who did it and when). Roles are rows in `admin_roles`: until the
+roles screen exists there are two built-in ones, "Admin" (every permission) and "Reviewer", and
+the API's `role` (`admin` / `reviewer`) maps onto them. Venue logins have the same three statuses.
+
 ## Command-line tasks
 
 ```bash
@@ -308,7 +352,8 @@ They use the database and schema in `.env`. `create-admin` prints the set-passwo
 it unless `EMAIL_DRY_RUN=true`); `--role reviewer` makes a view-only admin.
 
 **An admin without a shell** (e.g. Render's free plan): set `FIRST_ADMIN_EMAIL`,
-`FIRST_ADMIN_NAME` and `FIRST_ADMIN_PASSWORD` (10+ characters) on the API and redeploy
+`FIRST_ADMIN_NAME` and `FIRST_ADMIN_PASSWORD` (10+ characters; `ADMIN_EMAIL`, `ADMIN_NAME` and
+`ADMIN_PASSWORD` work too) on the API and redeploy
 (`app/modules/admin_users/bootstrap.py`). If no admin has that email, one is created and can log
 in straight away; no email needs to arrive. Without the password it is emailed a set-password
 link instead. An admin who never set a password gets this one; an account that already has a
@@ -399,12 +444,20 @@ café, restaurant, bar, hotel, turf / box ground / gym, theatre, other.
   minute (default 600) over the whole API, then `429` with `Retry-After`. Health checks and Meta's
   webhook are never counted. If Redis is down the limit is skipped, never the request. The
   per-feature limits (logins, codes, scans, applications) still apply on top.
+- **Redis down:** the public map and leaderboard skip their own limits too. Anything that needs
+  Redis to be safe (login codes, password resets, sessions' limits) answers
+  `503 service_unavailable` ("try again in a minute"), never a 500.
 - **The visitor's address** (`app/common/http.py`): the API is behind proxies, so it reads
   Netlify's `X-Nf-Client-Connection-Ip`, then the edge's `CF-Connecting-IP`, then the last public
   entry of `X-Forwarded-For`. The first entries of `X-Forwarded-For` can be made up and are never
   used. Because a direct caller could still invent a header, anything that guards an account is
   also counted per account: 20 wrong passwords for one account from anywhere lock it for 15
   minutes.
+- **The website's secret:** set the same long random value as `PROXY_SECRET` here and as
+  `API_PROXY_SECRET` on the website. The website then sends it with every API call, next to the
+  visitor's address, and the API believes that address only when the secret matches. A caller
+  who goes straight to the API can no longer invent an address. `GET /health/whoami` shows a
+  caller which address the limits use for them and where it came from.
 - **Body size:** more than `MAX_REQUEST_BODY_BYTES` (1 MB) is refused with `413`.
 - **Headers:** `X-Content-Type-Options: nosniff`, and `Cache-Control: no-store` unless the route
   sets its own, so a CDN can never store one person's data and serve it to another.
@@ -415,6 +468,26 @@ seconds with every message handled and no over-counting. For real traffic, raise
 and `DB_MAX_OVERFLOW` (and use the database's pooler, `DB_USE_POOLER=true`), and run on a
 plan that doesn't sleep.
 
+## Customer profile (passport)
+
+Logged-in customers (`nx_user_*` cookies) only, and only their own data.
+
+| Endpoint | Notes |
+|---|---|
+| `GET /me` | Profile and totals. Includes their **own phone number in full** (only here, never to venues or lists; team decision 18 Nov 2026), `photo_url` (a signed link that works 15 minutes), and `age`: `birth_date`, `age_range` (18-24, 25-34, 35-44, 45+, worked out, never stored), when they confirmed 18+, and the consent words to show next to the date field |
+| `PATCH /me` | Name, area, theme, Instagram, show-Instagram-to-venues, `birth_date` (`null` removes it). A date must make them 18+. Saving the first date records a `consents` row (purpose `birthday`, exact words); removing it withdraws that consent |
+| `GET /me/home` | The home page in one call: `notchs_this_month` (India time), this month's `rank` in their home city, `next_step` (the live place with the most visits still short of Regular, 5 visits ever, as venues see it) and `unnotched` (a place on the map in their city they have no Notch at, with the most different customers in the last 7 days, at least 2; ties go to the higher map score). Each is `null` when there is nothing real to show; no other customer's data, not even a count. If Redis is down only `rank` is `null`. Rules in `app/modules/passport/home.py` |
+| `GET /me/places` | Places visited by kind (cafés, restaurants, turfs...): each place with visits and first and last day. Counted Notchs only |
+| `GET /me/notches/by-location` | Notchs and places per city, then per area |
+| `PUT /me/photo` | Multipart field `photo`: JPG, PNG or WebP up to 5 MB. Checked, all metadata (GPS) removed, cropped square, 512 px WebP, stored in the private S3 bucket. 10 an hour |
+| `DELETE /me/photo` | Removes the picture (and its file) |
+| `POST /me/phone-change` | A code to send from the new number on WhatsApp (see the WhatsApp table) |
+
+Pictures need `AWS_S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
+(a private bucket; the keys' IAM user may only put, get and delete objects in it). Without
+them uploads answer `503 passport.photo_storage_not_configured` and profiles show no photo.
+Birthday treats never use WhatsApp messages we start (paid templates are not allowed).
+
 ## Deleting an account
 
 A customer deletes their account from the passport (`POST /me/delete` with `{"confirm": "DELETE"}`),
@@ -422,7 +495,8 @@ or an admin does it when they ask support (`POST /admin/customers/{handle}/delet
 typed again; `admin` role). It is permanent (team decision) and happens at once
 (`app/modules/users/deletion.py`):
 
-- **Deleted:** phone number, name, Instagram, area, consent, logins, bill-photo claims, invites and
+- **Deleted:** phone number, name, Instagram, area, date of birth, profile picture (also from
+  storage), consent (and its stored wording), logins, bill-photo claims, invites and
   their Star Points, and the number, text and raw data of every WhatsApp message to or from them.
 - **Kept, anonymous (team decision):** their visits and points, so venues' past totals don't change.
   The account row stays as an empty shell (status `deleted`, random handle, no number). It is never
@@ -446,7 +520,7 @@ checked within that time. An approved claim is a normal visit with points, marke
 | `GET /admin/claims/{code}` | admin, reviewer | One claim |
 | `GET /admin/claims/{code}/photo` | admin, reviewer | The image, fetched from WhatsApp now (`Cache-Control: no-store`). 410 once WhatsApp no longer has it, or in dry-run mode |
 | `POST /admin/claims/{code}/approve` | admin, reviewer | Checks the day's limits again, then adds the visit |
-| `POST /admin/claims/{code}/reject` | admin, reviewer | `{reason}` (3–200 characters), shown to the customer |
+| `POST /admin/claims/{code}/reject` | admin, reviewer | `{reason}` (3–200 characters), shown to the customer, and `code` (optional, default `other`): `unreadable`, `wrong_venue`, `wrong_date`, `duplicate_bill` or `other` |
 
 The customer hears the result on WhatsApp only while that is a free reply (within 24 hours of their
 own last message); otherwise it shows in their passport. No paid templates.
@@ -457,6 +531,9 @@ Ranks live in Redis per city, this month (India time) and all time, and points g
 the city the visit happened in. Postgres (`points_ledger`) is the truth: boards are rebuilt from it
 at startup and every `LEADERBOARD_REBUILD_INTERVAL_SECONDS`, so an emptied Redis repairs itself. To
 do it now: `python -m app.cli rebuild-leaderboards`.
+
+With several API servers, only one rebuilds each round: it takes a Redis lock that lasts 90% of
+the interval and ends by itself, so a server that stops mid-rebuild never blocks the others.
 
 **Rank decay** (team decision, provisional; the rate is ours, in `app/modules/leaderboards/decay.py`):
 after 15 days without a Notch, the points that count for rank drop 10% a week (day 16: 90%, day 23:
@@ -472,6 +549,36 @@ keep their place, but their row has no name or handle until they choose to be pu
 | `GET /leaderboards?city_id=&period=month&limit=50` | Public | `period` is `month` or `all`; `limit` up to 100; 60 calls a minute per IP |
 | `GET /leaderboards/me` | Logged-in customer | Their rank and points in their home city, and `is_public` |
 | `PATCH /leaderboards/me` | Logged-in customer | `{is_public}`: show or hide their name |
+
+## Map
+
+`GET /venues/map?city=<slug>&category=cafe` gives a live city's places for the website's map
+(MapLibre GL). `category` is optional, so one call can fetch every kind of place and the website
+can highlight cafes. A place shows only when it is live (`counter_live`), its owner left
+`visible_on_discover` on, it has coordinates and it is not deleted. Real rows only.
+
+`data.venues` is a GeoJSON `FeatureCollection` that MapLibre takes as is
+(`map.addSource("venues", {type: "geojson", data: body.data.venues})`). Each point has
+`venue_code`, `name`, `slug`, `category`, `area` and `rank`, and nothing about owners, billing or
+customers. Ranked places come first, best first, then unranked ones A to Z. `data.city` gives
+`slug`, `name` and `center` (`[longitude, latitude]`, or null) for the first view.
+
+**Ranks** (user decision 27 Nov 2026, numbers provisional, in `app/modules/venues/ranking.py`):
+places are ranked within their city and kind (cafes against cafes), among the places the map
+shows, from valid visits only:
+
+- a visit in the last 30 days counts 100%, then 10% less each week, so after about 3 months it
+  stops counting. Ranks are live: no reset on the 1st;
+- one customer counts once a day at a place (the `visits` table already enforces it) and adds at
+  most 8 visits' worth to it, so staff or one regular can't push a place up;
+- equal scores go to the place with more different customers; still equal, they share the rank
+  (1, 2, 2, 4). A place with no counting visit has `rank: null`.
+
+Only the rank is public. Visit counts are never sent.
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /venues/map?city=&category=` | Public | Hidden, coming-soon and unknown cities get the same `404 venues.map_city_not_found`; 60 calls a minute per IP; kept in Redis for 60 seconds per city and kind, and browsers may reuse it for 5 minutes |
 
 ## Tags
 
