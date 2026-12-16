@@ -128,10 +128,11 @@ After changing `requirements*.txt`, rebuild: `docker compose up --build`.
 
 ## Database
 
-The team shares one [Neon](https://neon.tech) Postgres database. Put its two URLs (pooled and
-direct, from the password manager) in `.env`; `docker compose up` and a local run both use them.
-On startup Compose runs `alembic upgrade head` only when `DB_SCHEMA` is a `dev_<name>` schema;
-nobody migrates `public` by hand. For an offline Postgres, use `docker compose --profile local-db up`
+The team shares one [Neon](https://neon.tech) Postgres database, Neon branch `development`, and
+everyone works in its `public` schema (team decision, 17 Dec 2026). Put its two URLs (pooled and
+direct, from the password manager) in `.env` with `DB_SCHEMA=public`; `docker compose up` and a
+local run both use them. Compose never migrates `public` on startup; only CI does. For an
+offline Postgres, use `docker compose --profile local-db up`
 (see the comment in `docker-compose.yml`).
 
 | Setting | Purpose |
@@ -139,7 +140,7 @@ nobody migrates `public` by hand. For an offline Postgres, use `docker compose -
 | `DATABASE_URL` | Neon **pooled** URL (`-pooler` host), used by the app. Paste it as Neon shows it. |
 | `MIGRATION_DATABASE_URL` | Neon **direct** URL (no `-pooler`), used by Alembic. Empty = reuse `DATABASE_URL`. |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSL` | Local Postgres only; ignored while `DATABASE_URL` is set. |
-| `DB_SCHEMA` | `public` is the main schema and only CI migrates it. Use `dev_<yourname>` for your own work. |
+| `DB_SCHEMA` | `public`, for everyone. Only CI migrates it. |
 | `DB_USE_POOLER` | `true` for Neon's pooled URL (PgBouncer, transaction mode). |
 
 Check your settings without starting the API (the API also checks on startup and refuses
@@ -149,17 +150,23 @@ to start if it can't connect):
 python -m app.db.check
 ```
 
-Try a migration in your own schema (Alembic creates it if needed):
+Try a new migration on the offline Postgres, never on the shared database:
 
 ```bash
-DB_SCHEMA=dev_yourname alembic upgrade head
+docker compose --profile local-db up   # with the local DB_* settings in .env (see docker-compose.yml)
+alembic upgrade head
 ```
+
+CI also runs every migration up, down and up again on a throwaway database before anything can
+merge.
 
 Rules for the shared DB:
 
-- Only CI migrates `public`, after a merge to `development`. Never run `alembic upgrade` or
-  `alembic downgrade` against it by hand. To undo a change, write a new forward migration.
-- Work in your own `dev_<name>` schema and never touch anyone else's.
+- Everyone uses `public`. Only CI changes its structure, after a merge to `development`. Never
+  run `alembic upgrade` or `alembic downgrade` against it by hand, and never change tables or
+  columns from a SQL editor. To undo a change, write a new forward migration.
+- The data in `public` is shared: everything you create while testing shows up for the whole
+  team and behind the website. Use clearly-test names (e.g. "Test Cafe") and delete what you made.
 - Add columns as nullable or with a default first, so teammates' running code keeps working.
 - A record's state is a `status` column (text + CHECK, e.g. `active` / `disabled`), never an
   `is_active` flag. Settings people choose (`is_public`, `visible_on_discover`) stay booleans,
@@ -638,7 +645,7 @@ a team agreement. CI still runs on every PR.
 3. **PRs into `development`**, never from a feature branch straight into `main`.
 4. **Update your branch before merging** if `development` moved on (`git pull origin development`),
    so CI tests what will actually land.
-5. **Migrations:** try them in your own `dev_<name>` schema first, one migration per PR where
+5. **Migrations:** try them on the offline Postgres first, one migration per PR where
    possible. If CI reports multiple Alembic heads, rebase and re-point `down_revision`.
    Never run `alembic upgrade` against `public` by hand.
 6. **Never commit secrets** (`.env`, database URLs, dumps). Share credentials through the

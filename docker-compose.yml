@@ -15,8 +15,8 @@ services:
         condition: service_healthy
     ports:
       - "8000:8000"
-    # Only CI migrates the shared `public` schema (README, "Database"). On startup we
-    # migrate only your own dev_<name> schema.
+    # Only CI migrates the shared `public` schema (README, "Database"), so with
+    # DB_SCHEMA=public nothing is migrated on startup. (Another schema would be migrated.)
     command: >
       sh -c "if [ \"$${DB_SCHEMA:-public}\" != public ]; then alembic upgrade head; fi &&
              uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
