@@ -29,9 +29,11 @@ pytest -q
 alembic heads          # exactly one head
 ```
 
-- Migrations: try them in your own `dev_<name>` schema first, one migration per PR where
-  possible. **Never** run `alembic upgrade` or `downgrade` against `public` by hand. Never
-  connect tools to the shared database with the owner role.
+- Everyone works in the shared database's `public` schema (team decision, 17 Dec 2026).
+  Migrations: try them on the offline Postgres (`docker compose --profile local-db up`), one
+  migration per PR where possible. **Never** run `alembic upgrade` or `downgrade` against
+  `public` by hand, and never change its structure from a SQL editor: only CI migrates it,
+  after a merge to `development`. Never connect tools to the shared database with the owner role.
 - Every new endpoint gets tests under `tests/modules/<name>/`.
 
 ## 3. Security rules
@@ -66,8 +68,10 @@ alembic heads          # exactly one head
   on request must be possible.
 - **Real data only.** Counts, ranks, queue positions and area totals are computed from
   real rows. Never fake them, and never seed made-up public data into the shared
-  database. Test data stays in your `dev_<name>` schema and is never in `public` at
-  launch.
+  database. Everyone now tests in `public` (17 Dec 2026), so test data sits next to real
+  data: name it as a test (e.g. "Test Cafe"), keep test places off public views (not
+  `counter_live`, or `visible_on_discover` off), remember test Notchs count in ranks, and
+  remove all test data before launch.
 - WhatsApp (README "WhatsApp"): only reply inside the 24-hour window after the customer's
   own message, which is free. **Never** send business-initiated template messages: they
   cost money and need the team's agreement.
