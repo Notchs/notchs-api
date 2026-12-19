@@ -9,18 +9,17 @@ call. Without Redis the map still works: it is just counted every time.
 """
 
 from datetime import UTC, date, datetime
-from decimal import Decimal
 from typing import Any
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from app.common.geo import lng_lat
 from app.common.time import ist_date
 from app.core.logging import get_logger
 from app.modules.locations.models import City
 from app.modules.venues.exceptions import VenueMapCityNotFoundException
 from app.modules.venues.map_schemas import (
-    LngLat,
     MapCity,
     MapPoint,
     MapVenueCollection,
@@ -41,12 +40,6 @@ CACHE_SECONDS = 60
 
 def cache_key(city_slug: str, category: VenueCategory | None) -> str:
     return f"cache:venue-map:{city_slug}:{category.value if category else 'all'}"
-
-
-def lng_lat(latitude: Decimal | None, longitude: Decimal | None) -> LngLat | None:
-    if latitude is None or longitude is None:
-        return None
-    return (float(longitude), float(latitude))
 
 
 def to_feature(row: Any, rank: int | None) -> MapVenueFeature:

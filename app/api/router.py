@@ -13,6 +13,7 @@ from app.modules.claims.router import router as claims_router
 from app.modules.dropdowns.router import router as dropdowns_router
 from app.modules.health.router import router as health_router
 from app.modules.leaderboards.router import router as leaderboards_router
+from app.modules.locations.router import router as cities_router
 from app.modules.passport.router import router as passport_router
 from app.modules.referrals.router import router as referrals_router
 from app.modules.tags.router import admin_router as admin_tags_router
@@ -38,6 +39,7 @@ api_router.include_router(admin_users_router)
 api_router.include_router(admin_applications_router)
 api_router.include_router(admin_panel_router)
 api_router.include_router(leaderboards_router)
+api_router.include_router(cities_router)
 api_router.include_router(venue_map_router)
 api_router.include_router(passport_router)
 api_router.include_router(referrals_router)
