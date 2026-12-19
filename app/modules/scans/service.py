@@ -115,7 +115,7 @@ class ScanService:
                 user, message_id, scan, RejectReason.VENUE_UNAVAILABLE, now, venue, counter
             )
 
-        slot, refusal = await self._check_code(user, counter, scan, now)
+        slot, refusal = await self._check_code(user, venue, counter, scan, now)
         if slot is None:
             assert refusal is not None
             return await self._reject(user, message_id, scan, refusal, now, venue, counter)
@@ -141,7 +141,7 @@ class ScanService:
         return await self._count_visit(user, message_id, scan, venue, counter, slot, now)
 
     async def _check_code(
-        self, user: User, counter: CounterDevice, scan: Scan, now: datetime
+        self, user: User, venue: Venue, counter: CounterDevice, scan: Scan, now: datetime
     ) -> tuple[int | None, RejectReason | None]:
         """The code's time slot, or why it was refused. Only wrong codes use up the guesses, so
         a customer who pressed Send late is never locked out."""
@@ -149,7 +149,17 @@ class ScanService:
         if await rate_limit.is_limited(self.redis, key, limit=MAX_WRONG_CODES):
             return None, RejectReason.TOO_MANY_ATTEMPTS
 
-        secret = crypto.decrypt(counter.totp_secret_enc)
+        try:
+            secret = crypto.decrypt(counter.totp_secret_enc)
+        except crypto.DecryptionError:
+            # Usually paired through an API with another TOTP_ENCRYPTION_KEY. Retrying can't help,
+            # so the customer gets an answer and the log says which counter to pair again.
+            logger.error(
+                "Counter %s at venue %s has a secret this server can't decrypt; pair it again",
+                counter.id,
+                venue.venue_code,
+            )
+            return None, RejectReason.VENUE_UNAVAILABLE
         interval = counter.code_interval_s
         timestamp = now.timestamp()
         slot = verifier.verify(secret, scan.live_code, interval=interval, now=timestamp)

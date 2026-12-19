@@ -27,7 +27,12 @@ from app.modules.venues.models import Venue, VenueStatus
 from app.modules.whatsapp.bot import CONSENT_BUTTON, LOGIN_BUTTON, WhatsAppBot
 from app.modules.whatsapp.models import WhatsAppMessage
 from app.modules.whatsapp.processor import InboundProcessor
-from tests.integration.test_scan_pipeline import add_venue, phone, wrong_code
+from tests.integration.test_scan_pipeline import (
+    add_venue,
+    make_secret_unreadable,
+    phone,
+    wrong_code,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -557,6 +562,18 @@ async def test_venue_not_live_reply(db, bot_under_test, meta) -> None:
     await receive(db, bot_under_test, user.phone_e164, scan_text(venue, code_now(secret)))
 
     assert meta.texts() == [replies.rejection_text(RejectReason.VENUE_UNAVAILABLE, "x")]
+
+
+async def test_unreadable_counter_secret_still_gets_a_reply(db, bot_under_test, meta) -> None:
+    venue, secret = await add_venue(db)
+    await make_secret_unreadable(db, venue, secret)
+    user = await add_customer(db)
+
+    message = await receive(db, bot_under_test, user.phone_e164, scan_text(venue, code_now(secret)))
+
+    assert meta.texts() == [replies.rejection_text(RejectReason.VENUE_UNAVAILABLE, "x")]
+    assert message.processed_at is not None
+    assert await visits_of(db, user) == 0
 
 
 async def test_same_refusal_at_most_once_a_minute_but_every_scan_is_logged(

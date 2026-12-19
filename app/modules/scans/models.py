@@ -54,7 +54,8 @@ class ScanStatus(StrEnum):
 
 class RejectReason(StrEnum):
     UNKNOWN_VENUE = "unknown_venue"  # no venue has this scan code
-    VENUE_UNAVAILABLE = "venue_unavailable"  # not live (paused, closed, no counter phone)
+    # Not live (paused, closed, no counter phone), or its counter's secret can't be decrypted.
+    VENUE_UNAVAILABLE = "venue_unavailable"
     WRONG_CODE = "wrong_code"
     EXPIRED_CODE = "expired_code"  # a real code, but too old
     CODE_USED = "code_used"  # this code was used by too many people
