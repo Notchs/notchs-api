@@ -320,7 +320,7 @@ Counter phone (one per venue). The owner pairs a spare phone that then shows the
 | `PATCH /venue/counter` | owner | `{label}` |
 | `DELETE /venue/counter` | owner | Removes the counter; the phone stops on its next call. |
 | `POST /display/pair` | phone | `{token}` from the link. Sets the `nx_device` cookie (a year, `/api/v1/display` only) and returns the display config. |
-| `GET /display/config` | phone | Venue, label and TOTP settings (`secret` base32, 6 digits, 30 s, SHA1): the phone makes the codes itself, offline. |
+| `GET /display/config` | phone | Venue, label and TOTP settings (`secret` base32, 6 digits, 30 s, SHA1): the phone makes the codes itself, offline. 401 `devices.not_paired`: no valid pairing. 401 `devices.pair_again`: paired, but the server can't read the counter's secret, so the owner must make a new pairing link. |
 | `POST /display/heartbeat` | phone | "I'm on", for the owner's online dot. Call about once a minute. |
 
 Pairing gives the counter a new secret, so a replaced phone's codes stop working. The first pairing
