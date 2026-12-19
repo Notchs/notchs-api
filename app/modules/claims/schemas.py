@@ -2,22 +2,25 @@
 their phone number."""
 
 from datetime import date, datetime
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import Field
 
-from app.common.schemas import BaseSchema, PublicCode
+from app.common.schemas import BaseSchema, PublicCode, RenamedFieldsSchema
 from app.modules.claims.models import ClaimRejectCode
 
 # What the customer sees: a claim still waiting for its photo after its day is "expired".
 CustomerClaimStatus = Literal["awaiting_photo", "expired", "in_review", "approved", "rejected"]
 
 
-class ClaimVenueOut(BaseSchema):
+class ClaimVenueOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"niche": "category_name"}
+
     venue_code: str
     name: str
     area: str | None
-    niche: str
+    # The kind of place in words: "café".
+    category_name: str
 
 
 class ClaimStartIn(BaseSchema):
@@ -35,22 +38,27 @@ class ClaimStartOut(BaseSchema):
     expires_at: datetime
 
 
-class MyClaimOut(BaseSchema):
+class MyClaimOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"notch_no": "notch_number"}
+
     claim_code: str
     venue_name: str
     visit_date: date
     status: CustomerClaimStatus
-    notch_no: int | None
+    notch_number: int | None
     reject_reason: str | None
     created_at: datetime
 
 
-class AdminClaimOut(BaseSchema):
+class AdminClaimOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"niche": "category_name", "notch_no": "notch_number"}
+
     claim_code: str
     status: str
     venue_name: str
     venue_code: str
-    niche: str
+    # The kind of place in words: "café".
+    category_name: str
     customer_handle: str
     visit_date: date
     created_at: datetime
@@ -62,7 +70,7 @@ class AdminClaimOut(BaseSchema):
     reviewed_by: str | None
     reviewed_at: datetime | None
     reject_reason: str | None
-    notch_no: int | None
+    notch_number: int | None
 
 
 class ClaimRejectIn(BaseSchema):

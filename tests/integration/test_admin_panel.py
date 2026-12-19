@@ -65,7 +65,7 @@ async def test_venues_list_with_counter_and_counts(
     )
 
     rows = response.json()["data"]["items"]
-    assert [(r["name"], r["counter_paired"], r["notchs_total"]) for r in rows] == [
+    assert [(r["name"], r["counter_paired"], r["total_notchs"]) for r in rows] == [
         ("Zebra Cafe Unique", True, 1)
     ]
 
@@ -170,7 +170,7 @@ async def test_revoke_a_notch_takes_its_points_away(
     assert rank is None or rank.points == 0
     cookies = await logged_in(api, db, redis, user)
     me = (await api.get("/me", cookies=cookies)).json()["data"]
-    assert me["totals"] == {"notches": 0, "places": 0, "points": 0}
+    assert me["totals"] == {"total_notchs": 0, "notches": 0, "places": 0, "points": 0}
 
 
 async def test_revoke_unknown_notch(api: AsyncClient, db, admin_cookies) -> None:  # noqa: F811
@@ -212,7 +212,7 @@ async def test_customers_show_only_the_last_four_digits(
     response = await api.get("/admin/customers", params={"q": user.handle}, cookies=admin_cookies)
 
     rows = response.json()["data"]["items"]
-    assert [(r["handle"], r["phone_last4"]) for r in rows] == [
+    assert [(r["handle"], r["phone_last_4_digits"]) for r in rows] == [
         (user.handle, f"…{user.phone_e164[-4:]}")
     ]
     assert user.phone_e164 not in response.text
@@ -272,7 +272,7 @@ async def test_passport_points_skip_revoked_notchs(api: AsyncClient, db, redis) 
     totals = (await api.get("/me", cookies=cookies)).json()["data"]["totals"]
 
     assert kept.status == VisitStatus.VALID
-    assert totals == {"notches": 1, "places": 1, "points": 12}
+    assert totals == {"total_notchs": 1, "notches": 1, "places": 1, "points": 12}
 
 
 async def test_removing_a_notch_takes_back_the_invite_reward_it_paid_for(

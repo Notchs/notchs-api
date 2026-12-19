@@ -173,7 +173,13 @@ async def test_find_only_live_places(api: AsyncClient, db, redis) -> None:
 
     assert response.status_code == 200, response.text
     assert response.json()["data"] == [
-        {"venue_code": live.venue_code, "name": f"Kahwa {tag}", "area": None, "niche": "café"}
+        {
+            "venue_code": live.venue_code,
+            "name": f"Kahwa {tag}",
+            "area": None,
+            "category_name": "café",
+            "niche": "café",  # the old name
+        }
     ]
     # LIKE's own characters are taken literally.
     response = await api.get("/me/claims/venues", params={"q": "%%"}, cookies=cookies)
@@ -348,7 +354,11 @@ async def test_queue_and_photo(
 
     item = next(c for c in queue["items"] if c["claim_code"] == code)
     assert item["customer_handle"] == user.handle
-    assert (item["status"], item["photo_available"], item["niche"]) == ("in_review", True, "café")
+    assert (item["status"], item["photo_available"], item["category_name"]) == (
+        "in_review",
+        True,
+        "café",
+    )
     assert item["counter_last_seen_at"] is None
     assert user.phone_e164 not in str(queue)
     assert photo.status_code == 200
@@ -404,7 +414,7 @@ async def test_approve_adds_a_verified_notch(
     assert response.status_code == 200, response.text
     data = response.json()["data"]
     assert data["customer_notified"] is True
-    assert (data["claim"]["status"], data["claim"]["notch_no"]) == ("approved", 1)
+    assert (data["claim"]["status"], data["claim"]["notch_number"]) == ("approved", 1)
     assert data["claim"]["reviewed_by"] == "Abhishek"
     claim = await claim_row(db, code)
     visit = await db.get(Visit, claim.visit_id)
@@ -424,7 +434,7 @@ async def test_approve_adds_a_verified_notch(
     mine = (await api.get("/me/claims", cookies=await logged_in(api, db, redis, user))).json()[
         "data"
     ]
-    assert (mine[0]["status"], mine[0]["notch_no"]) == ("approved", 1)
+    assert (mine[0]["status"], mine[0]["notch_number"]) == ("approved", 1)
     # Decided once.
     again = await api.post(f"/admin/claims/{code}/approve", cookies=admin)
     assert again.status_code == 409

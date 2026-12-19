@@ -141,7 +141,7 @@ class ClaimService:
                 venue_code=venue.venue_code,
                 name=venue.name,
                 area=area,
-                niche=niche_of(venue.category).label,
+                category_name=niche_of(venue.category).label,
             )
             for venue, area in await self.repository.live_venues(query)
         ]
@@ -207,7 +207,7 @@ class ClaimService:
                     venue_name=venue_name,
                     visit_date=claim.visit_date,
                     status=status,
-                    notch_no=notch_no,
+                    notch_number=notch_no,
                     reject_reason=claim.reject_reason,
                     created_at=claim.created_at,
                 )
@@ -407,7 +407,7 @@ class ClaimService:
                 status=claim.status,
                 venue_name=venue.name,
                 venue_code=venue.venue_code,
-                niche=niche_of(venue.category).label,
+                category_name=niche_of(venue.category).label,
                 customer_handle=handle,
                 visit_date=claim.visit_date,
                 created_at=claim.created_at,
@@ -419,7 +419,7 @@ class ClaimService:
                 reviewed_by=reviewer,
                 reviewed_at=claim.reviewed_at,
                 reject_reason=claim.reject_reason,
-                notch_no=notch_no,
+                notch_number=notch_no,
             )
             for claim, venue, handle, reviewer, notch_no in rows
         ]

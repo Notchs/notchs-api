@@ -33,7 +33,7 @@ async def test_see_and_edit_my_place(api: AsyncClient, db, owner) -> None:  # no
         "/venue/profile",
         json={
             "name": "Kahwa House & Kitchen",
-            "description": "Slow coffee, fast Wi-Fi.",
+            "tagline": "Slow coffee, fast Wi-Fi.",
             "address": "12 CG Road",
             "landmark": "Opposite Law Garden",
             "area_id": area_id,
@@ -42,7 +42,7 @@ async def test_see_and_edit_my_place(api: AsyncClient, db, owner) -> None:  # no
         cookies=cookies,
     )
 
-    assert (before["name"], before["niche"], before["category"]) == (
+    assert (before["name"], before["category_name"], before["category"]) == (
         "Kahwa House",
         "café",
         "cafe",
@@ -50,6 +50,7 @@ async def test_see_and_edit_my_place(api: AsyncClient, db, owner) -> None:  # no
     assert response.status_code == 200, response.text
     data = response.json()["data"]
     assert data["name"] == "Kahwa House & Kitchen"
+    assert data["tagline"] == "Slow coffee, fast Wi-Fi."
     assert (data["area"], data["landmark"], data["opening_hours"]) == (
         "Navrangpura",
         "Opposite Law Garden",
@@ -57,6 +58,25 @@ async def test_see_and_edit_my_place(api: AsyncClient, db, owner) -> None:  # no
     )
     # The QR's scan code and the kind of place don't change.
     assert (data["scan_code"], data["category"]) == (scan_code, "cafe")
+
+
+async def test_old_field_names_still_work(api: AsyncClient, owner) -> None:  # noqa: F811
+    """Until the website has moved to the new names (README, "Renamed fields")."""
+    response = await api.patch(
+        "/venue/profile",
+        json={"description": "Slow coffee.", "about": "Off Law Garden."},
+        cookies=owner["cookies"],
+    )
+
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["tagline"] == data["description"] == "Slow coffee."
+    assert data["full_description"] == data["about"] == "Off Law Garden."
+    cleared = await api.patch(
+        "/venue/profile", json={"description": None}, cookies=owner["cookies"]
+    )
+    data = cleared.json()["data"]
+    assert (data["tagline"], data["full_description"]) == (None, "Off Law Garden.")
 
 
 async def test_numbers_and_kind_cant_be_edited(api: AsyncClient, db, owner) -> None:  # noqa: F811
@@ -81,7 +101,8 @@ async def test_numbers_and_kind_cant_be_edited(api: AsyncClient, db, owner) -> N
     [
         {"name": None},
         {"name": "K"},
-        {"description": "x" * 161},
+        {"tagline": "x" * 161},
+        {"description": "x" * 161},  # the old name
         {"opening_hours": {"mon": [["09:00", "09:00"]]}},
         {"opening_hours": {"someday": [["09:00", "10:00"]]}},
     ],
@@ -118,8 +139,9 @@ async def test_billing(api: AsyncClient, db, owner) -> None:  # noqa: F811
 
     assert plain["amount_due_paise"] == 0
     assert plain["free_months"] == 3
-    assert (plain["founding_no"], plain["founding_spots"], plain["niche"]) == (None, 100, "café")
-    assert founding["founding_no"] == 7
+    assert (plain["founding_number"], plain["founding_spots"]) == (None, 100)
+    assert plain["category_name"] == "café"
+    assert founding["founding_number"] == 7
     assert founding["founding_discount_percent"] == 25
     assert founding["founding_spots_left"] <= 93
 
@@ -130,7 +152,7 @@ async def test_the_venue_page_details(api: AsyncClient, owner) -> None:  # noqa:
     response = await api.patch(
         "/venue/profile",
         json={
-            "about": "A small café off Law Garden.",
+            "full_description": "A small café off Law Garden.",
             "menu_url": "https://kahwa.example/menu",
             "website_url": "",
             "instagram_handle": "@KahwaHouse",
@@ -143,6 +165,7 @@ async def test_the_venue_page_details(api: AsyncClient, owner) -> None:  # noqa:
 
     assert response.status_code == 200, response.text
     data = response.json()["data"]
+    assert data["full_description"] == "A small café off Law Garden."
     assert data["instagram_handle"] == "kahwahouse"
     assert data["website_url"] is None  # an empty link clears it
     assert data["amenities"] == ["Wi-Fi", "Parking"]  # the usual order, once each
@@ -159,7 +182,8 @@ async def test_the_venue_page_details(api: AsyncClient, owner) -> None:  # noqa:
         {"contact_phone": "call me"},
         {"amenities": ["Helipad"]},
         {"visible_on_discover": None},
-        {"about": "x" * 1001},
+        {"full_description": "x" * 1001},
+        {"about": "x" * 1001},  # the old name
     ],
 )
 async def test_bad_venue_page_details(api: AsyncClient, owner, body: dict) -> None:  # noqa: F811

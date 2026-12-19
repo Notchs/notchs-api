@@ -63,7 +63,7 @@ async def test_me_after_a_scan(api: AsyncClient, db, redis, bot_under_test) -> N
 
     data = (await api.get("/me", cookies=cookies)).json()["data"]
 
-    assert data["totals"] == {"notches": 1, "places": 1, "points": 12}
+    assert data["totals"] == {"total_notchs": 1, "notches": 1, "places": 1, "points": 12}
     assert data["city"]["id"] == str(venue.city_id)
     assert data["is_public"] is False and data["show_instagram_to_venues"] is False
     # Their own number, only in their own profile (team decision, 18 Nov 2026).
@@ -226,7 +226,12 @@ async def test_reward_counts_new_cafes_this_month(db) -> None:
 
     reward = await PassportService(db).reward(user, NOW)
 
-    assert (reward.month, reward.new_cafes, reward.needed, reward.eligible) == (
+    assert (
+        reward.month,
+        reward.new_cafes,
+        reward.new_cafes_needed,
+        reward.qualifies_for_reward,
+    ) == (
         "2026-11",
         4,
         5,
@@ -234,7 +239,7 @@ async def test_reward_counts_new_cafes_this_month(db) -> None:
     )
     fifth, _ = await add_venue(db)
     await _visit(db, user, fifth, 8)
-    assert (await PassportService(db).reward(user, NOW)).eligible is True
+    assert (await PassportService(db).reward(user, NOW)).qualifies_for_reward is True
 
 
 def test_month_bounds_cross_the_year() -> None:
@@ -255,4 +260,8 @@ async def test_reward_endpoint(api: AsyncClient, db, redis) -> None:
 
     data = (await api.get("/me/reward", cookies=cookies)).json()["data"]
 
-    assert (data["new_cafes"], data["needed"], data["value_rupees"]) == (0, 5, 249)
+    assert (data["new_cafes"], data["new_cafes_needed"], data["reward_amount_rupees"]) == (
+        0,
+        5,
+        249,
+    )

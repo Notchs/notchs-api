@@ -1,7 +1,7 @@
 """What a venue's owner sees and edits about their own place (team decision, 10 Nov 2026: owners
 edit almost everything, but never the numbers). One login per place, so there is no team.
 
-    editable     name, tagline (`description`), about, address, landmark, area (in its city),
+    editable     name, tagline, full description, address, landmark, area (in its city),
                  opening hours, menu and website links, Instagram, contact number, amenities,
                  and whether it shows on Discover
     read-only    kind of place, scan code, status, founding number, billing; and every count,
@@ -36,6 +36,9 @@ from app.modules.venues.schemas import (
 
 logger = get_logger(__name__)
 
+# Fields with a different name from their `venues` column.
+COLUMNS = {"tagline": "description", "full_description": "about"}
+
 
 @dataclass(frozen=True, slots=True)
 class _Place:
@@ -61,7 +64,7 @@ class VenueProfileService:
             if area is None or area.city_id != venue.city_id:
                 raise VenueLocationInvalidException()
         for field, value in data.items():
-            setattr(venue, field, value)
+            setattr(venue, COLUMNS.get(field, field), value)
         await self.session.flush()
         logger.info("Venue %s updated its profile: %s", venue.venue_code, sorted(data))
         return self._out(await self._place(member))
@@ -72,11 +75,11 @@ class VenueProfileService:
         return VenueBillingOut(
             amount_due_paise=0,
             free_months=FREE_MONTHS,
-            founding_no=venue.founding_venue_no,
+            founding_number=venue.founding_venue_no,
             founding_spots=spots,
             founding_spots_left=max(0, spots - await founding_taken(self.session, venue.category)),
             founding_discount_percent=FOUNDING_DISCOUNT_PERCENT,
-            niche=niche_of(venue.category).label,
+            category_name=niche_of(venue.category).label,
         )
 
     async def _place(self, member: VenueMember, *, lock: bool = False) -> _Place:
@@ -104,7 +107,7 @@ class VenueProfileService:
             venue_code=venue.venue_code,
             name=venue.name,
             category=venue.category,
-            niche=niche_of(venue.category).label,
+            category_name=niche_of(venue.category).label,
             scan_code=venue.scan_code,
             status=venue.status,
             city=place.city,
@@ -112,8 +115,8 @@ class VenueProfileService:
             area=place.area.name if place.area else None,
             address=venue.address,
             landmark=venue.landmark,
-            description=venue.description,
-            about=venue.about,
+            tagline=venue.description,
+            full_description=venue.about,
             menu_url=venue.menu_url,
             website_url=venue.website_url,
             instagram_handle=venue.instagram_handle,

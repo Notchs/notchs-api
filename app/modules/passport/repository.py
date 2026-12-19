@@ -136,7 +136,7 @@ class PassportRepository:
                     City.name.label("city_name"),
                     Area.id.label("area_id"),
                     Area.name.label("area_name"),
-                    func.count(Visit.id).label("notchs"),
+                    func.count(Visit.id).label("total_notchs"),
                     func.count(distinct(Visit.venue_id)).label("places"),
                 )
                 .join(Venue, Venue.id == Visit.venue_id)

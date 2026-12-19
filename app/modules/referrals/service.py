@@ -70,11 +70,11 @@ class ReferralService:
             .where(Referral.referred_id == user.id)
         )
         return ReferralOut(
-            code=user.handle,
-            link=invite_link(user.handle),
+            invite_code=user.handle,
+            invite_link=invite_link(user.handle),
             star_points=star_points or 0,
-            invited=invited,
-            rewarded=rewarded,
+            friends_invited=invited,
+            friends_notched=rewarded,
             invited_by=inviter,
             can_add_inviter=inviter is None and now - user.created_at <= ADD_INVITER_WITHIN,
         )

@@ -200,5 +200,5 @@ async def test_admin_deletes_on_request(
     notchs = (await api.get("/admin/notchs", params={"size": 100}, cookies=admin)).json()
     visit = await db.scalar(select(Visit).where(Visit.user_id == user_id))
     assert visit is not None
-    rows = [r for r in notchs["data"]["items"] if r["notch_no"] == visit.notch_no]
+    rows = [r for r in notchs["data"]["items"] if r["notch_number"] == visit.notch_no]
     assert rows and all(r["customer_handle"] != handle for r in rows)
