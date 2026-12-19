@@ -3,7 +3,7 @@
 import math
 import uuid
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
     BaseModel,
@@ -28,6 +28,23 @@ class BaseSchema(BaseModel):
     model_config = ConfigDict(
         from_attributes=True, populate_by_name=True, str_strip_whitespace=True
     )
+
+
+class RenamedFieldsSchema(BaseSchema):
+    """A response with renamed fields. The old names are sent too, with the same values, until
+    the website has moved to the new ones (README, "Renamed fields"). To drop them, remove
+    `OLD_NAMES`. Requests take both names through `validation_alias=AliasChoices(new, old)`.
+    """
+
+    OLD_NAMES: ClassVar[dict[str, str]] = {}  # old name -> field
+
+    @model_serializer(mode="wrap")
+    def _send_old_names_too(self, handler: SerializerFunctionWrapHandler):
+        result = handler(self)
+        for old, new in self.OLD_NAMES.items():
+            if new in result:
+                result[old] = result[new]
+        return result
 
 
 class TimestampSchema(BaseSchema):

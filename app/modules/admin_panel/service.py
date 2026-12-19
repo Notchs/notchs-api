@@ -77,7 +77,7 @@ class AdminPanelService:
             datetime.combine(today, time(), IST),
             datetime.combine(week_ago, time(), IST),
         )
-        return OverviewOut(as_of=now, **counts)
+        return OverviewOut(calculated_at=now, **counts)
 
     async def venues(
         self, pagination: PaginationParams, *, status: str | None, q: str | None
@@ -103,8 +103,8 @@ class AdminPanelService:
                 and row.last_seen_at is not None
                 and now - row.last_seen_at <= ONLINE_WITHIN,
                 counter_last_seen_at=row.last_seen_at,
-                notchs_total=row.notchs_total,
-                notchs_7d=row.notchs_7d,
+                total_notchs=row.total_notchs,
+                notchs_last_7_days=row.notchs_last_7_days,
                 latitude=row.Venue.latitude,
                 longitude=row.Venue.longitude,
             )
@@ -236,11 +236,11 @@ class AdminPanelService:
             AdminCustomerRow(
                 handle=row.User.handle,
                 name=row.User.name,
-                phone_last4=f"…{row.User.phone_e164[-4:]}",
+                phone_last_4_digits=f"…{row.User.phone_e164[-4:]}",
                 city=row.city,
                 status=row.User.status,
-                founding_member_no=row.User.founding_member_no,
-                notchs=row.notchs,
+                founding_member_number=row.User.founding_member_no,
+                total_notchs=row.total_notchs,
                 joined_at=row.User.created_at,
                 last_seen_at=row.User.last_seen_at,
             )
@@ -288,11 +288,11 @@ def _notch_row(
     return AdminNotchRow(
         venue_code=venue_code,
         venue_name=venue_name,
-        notch_no=visit.notch_no,
+        notch_number=visit.notch_no,
         customer_handle=handle,
         visit_date=visit.visit_date,
         visited_at=visit.visited_at,
-        visit_no_at_venue=visit.visit_no_at_venue,
+        visit_number_here=visit.visit_no_at_venue,
         status=visit.status,
         points=points,
     )

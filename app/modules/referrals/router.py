@@ -35,5 +35,5 @@ async def card(user: CurrentUser, referrals: ReferralDep) -> CustomResponse[Refe
 async def add_inviter(
     body: InviterIn, user: CurrentUser, referrals: ReferralDep
 ) -> CustomResponse[ReferralOut]:
-    await referrals.add_inviter(user, body.code)
+    await referrals.add_inviter(user, body.invite_code)
     return CustomResponse(message="Thanks! Saved.", data=await referrals.card(user))

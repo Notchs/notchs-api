@@ -27,7 +27,8 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 # 12:00 on Sunday 15 November 2026 in India.
 NOW = datetime(2026, 11, 15, 6, 30, tzinfo=UTC)
 HOME_KEYS = {"month", "notchs_this_month", "rank", "next_step", "unnotched"}
-PLACE_KEYS = {"venue_code", "name", "area", "niche", "colour"}
+# "niche" is the old name of "category".
+PLACE_KEYS = {"venue_code", "name", "area", "category", "niche", "colour"}
 
 
 def on(day: int, month: int = 11) -> datetime:
@@ -138,7 +139,7 @@ async def test_next_step_is_the_place_closest_to_regular(db) -> None:
     assert step is not None
     assert (step.name, step.area) == ("Kahwa House", "Navrangpura")
     assert (step.visits, step.regular_at) == (3, 5)
-    assert (step.venue_code, step.niche, step.colour) == (kahwa.venue_code, "cafe", "blue")
+    assert (step.venue_code, step.category, step.colour) == (kahwa.venue_code, "cafe", "blue")
 
 
 async def test_next_step_tie_goes_to_the_place_visited_last(db) -> None:
@@ -208,7 +209,7 @@ async def test_unnotched_is_the_busiest_place_this_week_i_have_not_been_to(db) -
 
     assert unnotched is not None
     assert unnotched.name == "Sabar Turf"
-    assert (unnotched.niche, unnotched.colour) == ("turf_gym", "green")
+    assert (unnotched.category, unnotched.colour) == ("turf_gym", "green")
     # Which place, never how many people went there.
     assert set(unnotched.model_dump()) == PLACE_KEYS
 

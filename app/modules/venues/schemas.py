@@ -2,11 +2,18 @@ import re
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Literal, Self
+from typing import Annotated, ClassVar, Literal, Self
 
-from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    AliasChoices,
+    BeforeValidator,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
-from app.common.schemas import BaseSchema, EntitySchema, PublicCode
+from app.common.schemas import BaseSchema, EntitySchema, PublicCode, RenamedFieldsSchema
 from app.modules.locations.models import SLUG_REGEX
 from app.modules.users.models import INSTAGRAM_REGEX
 from app.modules.venues.amenities import AMENITIES
@@ -174,14 +181,20 @@ class VenuePublicOut(BaseSchema):
     founding_venue_no: int | None
 
 
-class VenueProfileOut(BaseSchema):
+class VenueProfileOut(RenamedFieldsSchema):
     """The owner's own place (venues/profile.py)."""
+
+    OLD_NAMES: ClassVar = {
+        "niche": "category_name",
+        "description": "tagline",
+        "about": "full_description",
+    }
 
     venue_code: str
     name: str
     category: VenueCategory
     # "café", "theatre"...
-    niche: str
+    category_name: str
     scan_code: str
     status: VenueStatus
     city: str
@@ -189,9 +202,8 @@ class VenueProfileOut(BaseSchema):
     area: str | None
     address: str | None
     landmark: str | None
-    # The one-line tagline; `about` is the longer text.
-    description: str | None
-    about: str | None
+    tagline: str | None  # one line
+    full_description: str | None
     menu_url: str | None
     website_url: str | None
     instagram_handle: str | None
@@ -243,12 +255,16 @@ class VenueProfileUpdate(BaseSchema):
     """What the owner may change. Kind of place, scan code and anything billing are not here."""
 
     name: str | None = Field(None, min_length=2, max_length=120)
-    description: str | None = Field(None, max_length=160)
+    tagline: str | None = Field(
+        None, max_length=160, validation_alias=AliasChoices("tagline", "description")
+    )
     address: str | None = Field(None, max_length=300)
     landmark: str | None = Field(None, max_length=120)
     area_id: uuid.UUID | None = None
     opening_hours: OpeningHours | None = None
-    about: str | None = Field(None, max_length=1000)
+    full_description: str | None = Field(
+        None, max_length=1000, validation_alias=AliasChoices("full_description", "about")
+    )
     menu_url: WebLink = None
     website_url: WebLink = None
     instagram_handle: Annotated[str | None, Field(max_length=31), AfterValidator(_instagram)] = None
@@ -264,13 +280,15 @@ class VenueProfileUpdate(BaseSchema):
         return self
 
 
-class VenueBillingOut(BaseSchema):
+class VenueBillingOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"founding_no": "founding_number", "niche": "category_name"}
+
     # Nothing is charged during the free months; the subscription amount isn't decided yet.
     amount_due_paise: int
     free_months: int
     # This place's founding number within its kind, or None if the spots were gone.
-    founding_no: int | None
+    founding_number: int | None
     founding_spots: int
     founding_spots_left: int
     founding_discount_percent: int
-    niche: str
+    category_name: str

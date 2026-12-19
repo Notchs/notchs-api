@@ -62,7 +62,7 @@ def _home_place(row: Row[Any]) -> dict[str, Any]:
         "venue_code": row.venue_code,
         "name": row.name,
         "area": row.area,
-        "niche": row.category,
+        "category": row.category,
         "colour": niche_of(row.category).colour,
     }
 
@@ -93,7 +93,7 @@ class PassportService:
         today = ist_date(now or datetime.now(UTC))
         city = await self.session.get(City, user.city_id) if user.city_id else None
         area = await self.session.get(Area, user.area_id) if user.area_id else None
-        notches, places, points = await self.repository.totals(user.id)
+        total_notchs, places, points = await self.repository.totals(user.id)
         return MeOut(
             name=user.name,
             handle=user.handle,
@@ -103,18 +103,18 @@ class PassportService:
             area=PlaceRef(id=area.id, name=area.name) if area else None,
             is_public=user.is_public,
             theme=user.theme,
-            founding_member_no=user.founding_member_no,
+            founding_member_number=user.founding_member_no,
             instagram_handle=user.instagram_handle,
             show_instagram_to_venues=user.show_instagram_to_venues,
             member_since=user.created_at,
             age=AgeOut(
                 birth_date=user.birth_date,
                 age_range=age_range(user.birth_date, today),
-                adult_confirmed_at=user.age_confirmed_at,
+                confirmed_18_plus_at=user.age_confirmed_at,
                 consent_text=BIRTHDAY_CONSENT_TEXT,
                 consent_version=BIRTHDAY_CONSENT_VERSION,
             ),
-            totals=Totals(notches=notches, places=places, points=points),
+            totals=Totals(total_notchs=total_notchs, places=places, points=points),
         )
 
     async def update_me(self, user: User, body: MeUpdate) -> MeOut:
@@ -182,8 +182,8 @@ class PassportService:
             if group is None:
                 niche = niche_of(row.niche)
                 group = groups[row.niche] = CategoryPlacesOut(
-                    niche=row.niche,
-                    label=niche.label,
+                    category=row.niche,
+                    category_name=niche.label,
                     colour=niche.colour,
                     places=0,
                     visits=0,
@@ -202,7 +202,7 @@ class PassportService:
                     last_visit=row.last_visit,
                 )
             )
-        return sorted(groups.values(), key=lambda g: (-g.visits, -g.places, g.label))
+        return sorted(groups.values(), key=lambda g: (-g.visits, -g.places, g.category_name))
 
     async def notchs_by_location(self, user: User) -> list[CityNotchsOut]:
         """Notchs per city and area, the busiest first."""
@@ -212,23 +212,23 @@ class PassportService:
             if city is None:
                 city = cities[row.city_id] = CityNotchsOut(
                     city=PlaceRef(id=row.city_id, name=row.city_name),
-                    notchs=0,
+                    total_notchs=0,
                     places=0,
                     areas=[],
                 )
-            city.notchs += row.notchs
+            city.total_notchs += row.total_notchs
             city.areas.append(
                 AreaNotchsOut(
                     area=PlaceRef(id=row.area_id, name=row.area_name) if row.area_id else None,
-                    notchs=row.notchs,
+                    total_notchs=row.total_notchs,
                     places=row.places,
                 )
             )
         places = await self.repository.places_per_city(user.id)
         for city_id, city in cities.items():
             city.places = places.get(city_id, 0)
-            city.areas.sort(key=lambda a: (-a.notchs, a.area is None, a.area and a.area.name))
-        return sorted(cities.values(), key=lambda c: (-c.notchs, c.city.name))
+            city.areas.sort(key=lambda a: (-a.total_notchs, a.area is None, a.area and a.area.name))
+        return sorted(cities.values(), key=lambda c: (-c.total_notchs, c.city.name))
 
     # --- profile picture --------------------------------------------------------------------
 
@@ -293,14 +293,14 @@ class PassportService:
             niche = niche_of(row.category)
             items.append(
                 NotchOut(
-                    notch_no=row.notch_no,
+                    notch_number=row.notch_no,
                     venue_name=row.venue_name,
                     venue_area=row.venue_area,
-                    niche=row.category,
+                    category=row.category,
                     colour=niche.colour,
                     visit_date=row.visit_date,
                     visited_at=row.visited_at,
-                    visit_no_at_venue=row.visit_no_at_venue,
+                    visit_number_here=row.visit_no_at_venue,
                     points=row.points,
                 )
             )
@@ -315,9 +315,9 @@ class PassportService:
         return RewardOut(
             month=start.strftime("%Y-%m"),
             new_cafes=new_cafes,
-            needed=rewards.NEW_CAFES_NEEDED,
-            eligible=new_cafes >= rewards.NEW_CAFES_NEEDED,
-            value_rupees=rewards.REWARD_VALUE_RUPEES,
+            new_cafes_needed=rewards.NEW_CAFES_NEEDED,
+            qualifies_for_reward=new_cafes >= rewards.NEW_CAFES_NEEDED,
+            reward_amount_rupees=rewards.REWARD_VALUE_RUPEES,
         )
 
     async def home(self, user: User, now: datetime | None = None) -> HomeOut:

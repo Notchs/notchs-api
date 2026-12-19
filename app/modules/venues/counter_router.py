@@ -85,7 +85,7 @@ async def rename(
     body: CounterRenameIn, member: CurrentVenueMember, service: CounterServiceDep
 ) -> CustomResponse[CounterOut]:
     return CustomResponse(
-        message="Saved.", data=counter_out(await service.rename(member, body.label))
+        message="Saved.", data=counter_out(await service.rename(member, body.counter_name))
     )
 
 

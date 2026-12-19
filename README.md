@@ -202,7 +202,7 @@ Add a row here when a new table gets a code. A prefix is never reused or changed
 get notched. It is made from the venue's name when the venue is created (`KAHWA`, then `KAHWA2`...),
 3–10 capital letters and digits starting with a letter, unique, and an admin may change it. The
 counter phone's QR opens WhatsApp with **"Hey Notchs!, get me notched. KAHWA-482913"**, where
-`482913` is the live code it shows. `GET /api/v1/display/config` returns `scan.link_template`: replace
+`482913` is the live code it shows. `GET /api/v1/display/config` returns `whatsapp_qr.whatsapp_link_template`: replace
 `{code}` with the live code and draw it as a QR.
 
 ## Redis
@@ -317,10 +317,10 @@ Counter phone (one per venue). The owner pairs a spare phone that then shows the
 |---|---|---|
 | `GET /venue/counter` | owner | Label, paired, `online` (checked in within 2 minutes), last seen. 404 before the first pairing link. |
 | `POST /venue/counter/pairing-link` | owner | `{url, expires_at}`: open on the phone (or show as a QR it scans). 10 minutes, single use. Creates the counter the first time, re-pairs after. |
-| `PATCH /venue/counter` | owner | `{label}` |
+| `PATCH /venue/counter` | owner | `{counter_name}` |
 | `DELETE /venue/counter` | owner | Removes the counter; the phone stops on its next call. |
 | `POST /display/pair` | phone | `{token}` from the link. Sets the `nx_device` cookie (a year, `/api/v1/display` only) and returns the display config. |
-| `GET /display/config` | phone | Venue, label and TOTP settings (`secret` base32, 6 digits, 30 s, SHA1): the phone makes the codes itself, offline. 401 `devices.not_paired`: no valid pairing. 401 `devices.pair_again`: paired, but the server can't read the counter's secret, so the owner must make a new pairing link. |
+| `GET /display/config` | phone | Venue, `counter_name` and `code_settings` (TOTP: `secret` base32, 6 digits, 30 s, SHA1): the phone makes the codes itself, offline. 401 `devices.not_paired`: no valid pairing. 401 `devices.pair_again`: paired, but the server can't read the counter's secret, so the owner must make a new pairing link. |
 | `POST /display/heartbeat` | phone | "I'm on", for the owner's online dot. Call about once a minute. |
 
 Pairing gives the counter a new secret, so a replaced phone's codes stop working. The first pairing
@@ -382,6 +382,27 @@ bot check are switched on (`GET /admin/system`: states only, never keys), and "S
 reason if it is refused. With `EMAIL_DRY_RUN=true` (the default outside production) emails are
 only written to the server log.
 
+## Renamed fields
+
+Some response fields got clearer names (December 2026). **Both names are sent for now, with the
+same value**, so nothing breaks while the website moves over. Use the new names in new code. Once
+the website no longer reads the old ones, remove `OLD_NAMES` (and the old name in each
+`AliasChoices`) from the schemas. Database columns and URLs did not change.
+
+| Where | Old name → new name |
+|---|---|
+| Everywhere | `notch_no` → `notch_number`, `guest_no` → `guest_number`, `visit_no_at_venue` → `visit_number_here`, `as_of` → `calculated_at`, `founding_no` → `founding_number`, `founding_member_no` → `founding_member_number` |
+| Notch counts | `notchs`, `notches`, `notchs_total` → `total_notchs`; `notchs_7d` → `notchs_last_7_days`; `customers_new_7d` → `new_customers_last_7_days` |
+| Kind of place as a code (`cafe`): `/me/notches`, `/me/places`, `/me/home` | `niche` → `category` |
+| Kind of place in words (`café`) | `/me/places`: `label` → `category_name`. `/venue/profile`, `/venue/billing` and claims: `niche` → `category_name` |
+| `/me`, `/me/reward` | `age.adult_confirmed_at` → `age.confirmed_18_plus_at`; `needed` → `new_cafes_needed`, `eligible` → `qualifies_for_reward`, `value_rupees` → `reward_amount_rupees` |
+| `/me/referral` | `code` → `invite_code` (also in `POST /me/referral/inviter`), `link` → `invite_link`, `invited` → `friends_invited`, `rewarded` → `friends_notched` |
+| `/leaderboards` | `rows` → `leaders`, `total_ranked` → `total_people_ranked`, `rank_points_percent` → `points_counted_percent` |
+| `/venue/counter`, `/display/*` | `label` → `counter_name` (also in `PATCH /venue/counter`), `code_interval_s` and `totp.interval_s` → `code_changes_every_seconds`, `totp` → `code_settings`, `scan` → `whatsapp_qr`, `link_template` → `whatsapp_link_template`, `text_example` → `example_message` |
+| `/venue/insights/*` | `days` → `daily_visits`, `previous_days` → `previous_daily_visits`, `target` → `visits_target`, `funnel` → `scan_totals`, `attempts` → `total_scans`, `outcome` → `scan_result`, `segment` → `guest_type`, `average_gap_days` → `average_days_between_visits`, the count `at_risk` → `not_seen_lately` (the `guest_type` value is still `at_risk`) |
+| `/venue/profile` (also in `PATCH`) | `description` → `tagline`, `about` → `full_description` |
+| Admin | `phone_last4` → `phone_last_4_digits`, an application's `phone_e164` → `phone`, `bot_check` → `captcha_status` |
+
 ## WhatsApp webhook
 
 Meta delivers incoming WhatsApp messages and delivery statuses to
@@ -442,9 +463,9 @@ never the numbers, which only come from real Notchs (`app/modules/venues/profile
 
 | Endpoint | Notes |
 |---|---|
-| `GET /venue/profile` | Name, kind of place, scan code, status, city, area, address, landmark, description, opening hours |
-| `PATCH /venue/profile` | Any of `name`, `description` (the tagline, 160), `about` (1000), `address` (300), `landmark` (120), `area_id` (in its city), `opening_hours`, `menu_url` and `website_url` (https links), `instagram_handle`, `contact_phone` (the place's own number), `amenities` (from the fixed list in `venues/amenities.py`), `visible_on_discover`. Kind of place, scan code, status and billing can't be changed here; renaming keeps the link and the scan code |
-| `GET /venue/billing` | `amount_due_paise` (0), `free_months` (3), and the founding discount: `founding_no`, `founding_spots`, `founding_spots_left`, `founding_discount_percent` |
+| `GET /venue/profile` | Name, kind of place, scan code, status, city, area, address, landmark, `tagline`, `full_description`, opening hours |
+| `PATCH /venue/profile` | Any of `name`, `tagline` (160), `full_description` (1000), `address` (300), `landmark` (120), `area_id` (in its city), `opening_hours`, `menu_url` and `website_url` (https links), `instagram_handle`, `contact_phone` (the place's own number), `amenities` (from the fixed list in `venues/amenities.py`), `visible_on_discover`. Kind of place, scan code, status and billing can't be changed here; renaming keeps the link and the scan code |
+| `GET /venue/billing` | `amount_due_paise` (0), `free_months` (3), and the founding discount: `founding_number`, `founding_spots`, `founding_spots_left`, `founding_discount_percent` |
 
 **Founding places and free months** (team decisions, `app/modules/venues/founding.py`): every place
 pays nothing for its first 3 months, then the subscription charges apply (amount not decided).
@@ -555,7 +576,7 @@ the interval and ends by itself, so a server that stops mid-rebuild never blocks
 after 15 days without a Notch, the points that count for rank drop 10% a week (day 16: 90%, day 23:
 80%... down to 0%), and the next Notch brings them all back. The points a customer earned never
 change: the passport shows them all and `points_ledger` is untouched, so changing the rule only takes
-a rebuild. `GET /leaderboards/me` returns `rank_points_percent` and `rank_drops_on`.
+a rebuild. `GET /leaderboards/me` returns `points_counted_percent` and `rank_drops_on`.
 
 Everyone with points is ranked and equal points share a rank. Customers are private by default: they
 keep their place, but their row has no name or handle until they choose to be public.

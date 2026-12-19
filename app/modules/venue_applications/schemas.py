@@ -3,13 +3,13 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Self
+from typing import ClassVar, Self
 
-from pydantic import Field, model_validator
+from pydantic import AliasChoices, Field, model_validator
 
 from app.common.google_maps import GoogleMapsUrl
 from app.common.phone import Phone
-from app.common.schemas import BaseSchema, EntitySchema, PublicCode
+from app.common.schemas import BaseSchema, EntitySchema, PublicCode, RenamedFieldsSchema
 from app.modules.auth.emails import Email
 from app.modules.venue_applications.models import ApplicationStatus
 from app.modules.venues.models import VenueCategory
@@ -52,8 +52,10 @@ class ApplicationCreated(BaseSchema):
     application_code: PublicCode
 
 
-class ApplicationOut(EntitySchema):
+class ApplicationOut(RenamedFieldsSchema, EntitySchema):
     """One application, for the admin panel."""
+
+    OLD_NAMES: ClassVar = {"phone_e164": "phone"}
 
     application_code: PublicCode
     status: ApplicationStatus
@@ -66,7 +68,7 @@ class ApplicationOut(EntitySchema):
     landmark: str | None
     contact_name: str
     email: str
-    phone_e164: str
+    phone: str = Field(validation_alias=AliasChoices("phone", "phone_e164"))
     notes: str | None
     email_verified_at: datetime
     reviewed_by_admin_id: uuid.UUID | None

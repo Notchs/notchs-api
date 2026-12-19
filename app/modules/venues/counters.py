@@ -33,12 +33,12 @@ from app.modules.auth.sessions import Subject, active_venue_member
 from app.modules.auth.tokens import hash_token, lifetime, new_token
 from app.modules.venues import scan_codes
 from app.modules.venues.counter_schemas import (
+    CodeSettingsOut,
     CounterOut,
     DisplayConfigOut,
     DisplayScanOut,
     DisplayVenueOut,
     PairingLinkOut,
-    TotpSettingsOut,
 )
 from app.modules.venues.exceptions import (
     CounterNotFoundException,
@@ -75,14 +75,14 @@ def counter_out(counter: CounterDevice, now: datetime | None = None) -> CounterO
     paired = counter.token_hash is not None
     return CounterOut(
         id=counter.id,
-        label=counter.label,
+        counter_name=counter.label,
         paired=paired,
         paired_at=counter.paired_at,
         last_seen_at=counter.last_seen_at,
         online=paired
         and counter.last_seen_at is not None
         and now - counter.last_seen_at <= ONLINE_WITHIN,
-        code_interval_s=counter.code_interval_s,
+        code_changes_every_seconds=counter.code_interval_s,
     )
 
 
@@ -220,17 +220,17 @@ class CounterService:
             raise DevicePairAgainException() from exc
         return DisplayConfigOut(
             counter_id=counter.id,
-            label=counter.label,
+            counter_name=counter.label,
             venue=DisplayVenueOut(
                 name=venue.name,
                 venue_code=venue.venue_code,
                 slug=venue.slug,
                 scan_code=venue.scan_code,
             ),
-            scan=_scan_settings(venue),
-            totp=TotpSettingsOut(
+            whatsapp_qr=_whatsapp_qr(venue),
+            code_settings=CodeSettingsOut(
                 secret=secret,
-                interval_s=counter.code_interval_s,
+                code_changes_every_seconds=counter.code_interval_s,
             ),
         )
 
@@ -241,13 +241,13 @@ class CounterService:
         return await self.session.scalar(query.with_for_update() if for_update else query)
 
 
-def _scan_settings(venue: Venue) -> DisplayScanOut | None:
+def _whatsapp_qr(venue: Venue) -> DisplayScanOut | None:
     number = settings.WHATSAPP_PUBLIC_NUMBER
     if not number:
         return None
     return DisplayScanOut(
         whatsapp_number=number,
         message=scan_codes.SCAN_MESSAGE,
-        link_template=scan_codes.scan_link_template(number, venue.scan_code),
-        text_example=scan_codes.scan_text(venue.scan_code, "482913"),
+        whatsapp_link_template=scan_codes.scan_link_template(number, venue.scan_code),
+        example_message=scan_codes.scan_text(venue.scan_code, "482913"),
     )

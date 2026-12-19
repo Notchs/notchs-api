@@ -61,8 +61,8 @@ async def leaderboard(
         data=LeaderboardOut(
             city_id=city_id,
             period=period,
-            total_ranked=total,
-            rows=[LeaderboardRow.model_validate(row) for row in rows],
+            total_people_ranked=total,
+            leaders=[LeaderboardRow.model_validate(row) for row in rows],
         ),
     )
 
@@ -80,7 +80,7 @@ async def _standing(user, session, redis) -> MyStandingOut:
         is_public=user.is_public,
         month=MyRank.model_validate(month) if month else None,
         all_time=MyRank.model_validate(all_time) if all_time else None,
-        rank_points_percent=kept_percent(last, today),
+        points_counted_percent=kept_percent(last, today),
         rank_drops_on=next_drop_on(last, today),
     )
 

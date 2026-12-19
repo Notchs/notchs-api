@@ -5,30 +5,39 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Self
+from typing import ClassVar, Self
 
 from pydantic import Field, model_validator
 
 from app.common.google_maps import GoogleMapsUrl
-from app.common.schemas import BaseSchema
+from app.common.schemas import BaseSchema, RenamedFieldsSchema
 from app.modules.users.models import UserStatus
 from app.modules.venues.schemas import Latitude, Longitude
 
 
-class OverviewOut(BaseSchema):
-    as_of: datetime
+class OverviewOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {
+        "as_of": "calculated_at",
+        "customers_new_7d": "new_customers_last_7_days",
+        "notchs_7d": "notchs_last_7_days",
+    }
+
+    # When these numbers were worked out.
+    calculated_at: datetime
     venues_live: int
     venues_signed: int
     venues_paused: int
     applications_pending: int
     customers: int
-    customers_new_7d: int
+    new_customers_last_7_days: int
     notchs_today: int
-    notchs_7d: int
+    notchs_last_7_days: int
     scans_refused_today: int
 
 
-class AdminVenueRow(BaseSchema):
+class AdminVenueRow(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"notchs_total": "total_notchs", "notchs_7d": "notchs_last_7_days"}
+
     venue_code: str
     name: str
     category: str
@@ -38,8 +47,8 @@ class AdminVenueRow(BaseSchema):
     counter_paired: bool
     counter_online: bool
     counter_last_seen_at: datetime | None
-    notchs_total: int
-    notchs_7d: int
+    total_notchs: int
+    notchs_last_7_days: int
     # None: not located yet, so it can't show on the public map.
     latitude: Decimal | None
     longitude: Decimal | None
@@ -84,14 +93,17 @@ class VenueStatusIn(BaseSchema):
     reason: str | None = Field(None, min_length=3, max_length=200)
 
 
-class AdminNotchRow(BaseSchema):
+class AdminNotchRow(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"notch_no": "notch_number", "visit_no_at_venue": "visit_number_here"}
+
     venue_code: str
     venue_name: str
-    notch_no: int
+    notch_number: int
     customer_handle: str | None
     visit_date: date
     visited_at: datetime
-    visit_no_at_venue: int
+    # This customer's 1st, 2nd... visit at the venue.
+    visit_number_here: int
     status: str
     points: int
 
@@ -100,15 +112,21 @@ class RevokeIn(BaseSchema):
     reason: str = Field(min_length=3, max_length=200)
 
 
-class AdminCustomerRow(BaseSchema):
+class AdminCustomerRow(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {
+        "phone_last4": "phone_last_4_digits",
+        "founding_member_no": "founding_member_number",
+        "notchs": "total_notchs",
+    }
+
     handle: str
     name: str | None
     # Last 4 digits only, e.g. "…3210".
-    phone_last4: str
+    phone_last_4_digits: str
     city: str | None
     status: str
-    founding_member_no: int | None
-    notchs: int
+    founding_member_number: int | None
+    total_notchs: int
     joined_at: datetime
     last_seen_at: datetime | None
 
