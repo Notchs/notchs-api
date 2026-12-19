@@ -27,6 +27,7 @@ notchs-api/
 │   ├── common/                 # Shared, reusable building blocks (DRY)
 │   │   ├── exceptions.py       # AppException + BadRequest/NotFound/Conflict/... to raise and subclass
 │   │   ├── crypto.py           # Reversible encryption (Fernet), e.g. TOTP secrets
+│   │   ├── geo.py              # Coordinates in GeoJSON order ([longitude, latitude])
 │   │   ├── http.py             # Request helpers: client IP, user agent
 │   │   ├── phone.py            # Phone numbers to E.164 (+919876543210)
 │   │   ├── schemas.py          # BaseSchema, TimestampSchema, EntitySchema, CustomResponse, PaginatedResponse, ErrorResponse
@@ -41,7 +42,7 @@ notchs-api/
 │       ├── auth/               # Sessions, venue + admin login, passwords, email codes
 │       ├── dropdowns/          # GET /dropdowns/{name}: option lists for every form
 │       ├── health/
-│       ├── locations/          # Cities and areas (models only)
+│       ├── locations/          # Cities and areas, and the public list of live cities
 │       ├── leaderboards/       # City ranks in Redis, rebuilt from the points ledger
 │       ├── tags/               # Tags (admins only), venue tags and items, "What did you try?"
 │       ├── users/              # Customers (model only)
@@ -556,6 +557,20 @@ keep their place, but their row has no name or handle until they choose to be pu
 | `GET /leaderboards?city_id=&period=month&limit=50` | Public | `period` is `month` or `all`; `limit` up to 100; 60 calls a minute per IP |
 | `GET /leaderboards/me` | Logged-in customer | Their rank and points in their home city, and `is_public` |
 | `PATCH /leaderboards/me` | Logged-in customer | `{is_public}`: show or hide their name |
+
+## Cities
+
+`GET /cities` lists the live cities for the website's city picker and its "Use my location"
+button, as `[{id, slug, name, center}]`. `center` is `[longitude, latitude]`, or null until the
+city has coordinates: such a city can be picked by hand but never matched by location.
+
+The website finds the visitor's nearest city in the browser, then asks for that city's map. **A
+visitor's location is never sent to the API**, so it is never stored or logged. It also never
+changes a customer's home city, which their first scan sets and their rank depends on.
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /cities` | Public | Coming-soon and hidden cities are left out; `sort_order` first, then A to Z; 60 calls a minute per IP; browsers may reuse it for 5 minutes |
 
 ## Map
 

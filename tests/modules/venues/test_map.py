@@ -4,7 +4,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 from app.modules.locations.models import City
-from app.modules.venues.map import lng_lat, to_feature, to_map_city
+from app.modules.venues.map import to_feature, to_map_city
 from app.modules.venues.map_schemas import MapVenueCollection
 
 
@@ -57,7 +57,3 @@ def test_city_centre_is_none_until_the_city_has_coordinates() -> None:
     assert to_map_city(city).center is None
     city.latitude, city.longitude = Decimal("23.022505"), Decimal("72.571365")
     assert to_map_city(city).center == (72.571365, 23.022505)
-
-
-def test_half_a_coordinate_is_no_coordinate() -> None:
-    assert lng_lat(Decimal("23.0"), None) is None
