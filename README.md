@@ -28,13 +28,14 @@ notchs-api/
 │   │   ├── exceptions.py       # AppException + BadRequest/NotFound/Conflict/... to raise and subclass
 │   │   ├── crypto.py           # Reversible encryption (Fernet), e.g. TOTP secrets
 │   │   ├── geo.py              # Coordinates in GeoJSON order ([longitude, latitude])
+│   │   ├── google_maps.py      # Google Maps links: which we accept, and the pin inside one
 │   │   ├── http.py             # Request helpers: client IP, user agent
 │   │   ├── phone.py            # Phone numbers to E.164 (+919876543210)
 │   │   ├── schemas.py          # BaseSchema, TimestampSchema, EntitySchema, CustomResponse, PaginatedResponse, ErrorResponse
 │   │   ├── dependencies.py     # DBSession, RedisClient, Pagination
 │   │   ├── repository.py       # Generic async CRUD repository
 │   │   └── service.py          # Generic CRUD service (get/list/create/update/delete)
-│   ├── clients/                # External services: email (Resend), CAPTCHA (Turnstile), WhatsApp (Meta)
+│   ├── clients/                # External services: email (Resend), CAPTCHA (Turnstile), WhatsApp (Meta), Google Maps short links
 │   ├── middleware/
 │   │   └── request_context.py  # X-Request-ID + request timing logs
 │   └── modules/                # One package per feature
@@ -304,6 +305,12 @@ read them in Mailpit at http://localhost:8025 (`EMAIL_DRY_RUN=false`, `SMTP_HOST
 | `POST /venue-applications/email/verify` | `{email, code}` | Returns `verification_token` (30 minutes). |
 | `POST /venue-applications` | the form + `verification_token` | `201 {application_code}`. Fields: `venue_name`, `category`, `city_id`, `google_maps_url`, `contact_name`, `phone`; optional `landmark`, `latitude` + `longitude`, `notes`. |
 
+**Where a venue is** comes from its Google Maps link, so nobody types coordinates. On submit the API
+opens the link (3 seconds at most, Google's short-link hosts only) and saves the place's exact pin
+as the application's `latitude` and `longitude`, unless the form sent its own. Some links have no
+exact pin: the application still goes through and the admin sets the location. Approval copies it
+to the venue. To fix a venue later: `PATCH /admin/venues/{code}/location`.
+
 Counter phone (one per venue). The owner pairs a spare phone that then shows the rotating code:
 
 | Endpoint | Who | Notes |
@@ -336,6 +343,7 @@ Admin panel (`nx_admin_*` cookies): `POST /admin/auth/login`, `/admin/auth/set-p
 | `GET /admin/venue-applications/{id or APP-code}` | admin, reviewer | One application, with the Maps link. |
 | `POST /admin/venue-applications/{ref}/approve` | admin | Body (all optional): `area_id`, `address`, `latitude` + `longitude`. Creates the venue (`signed`) and the owner's login, then emails the set-password link. |
 | `POST /admin/venue-applications/{ref}/reject` | admin | Body: `reason`, `notify` (default `true` emails the applicant). |
+| `PATCH /admin/venues/{VEN-code}/location` | admin | `{google_maps_url}` or `{latitude, longitude}`, and/or `{area_id}` (in its city). A link with no exact pin is `422 admin.maps_link_unreadable`. The public map follows within a few minutes (it is cached). |
 
 Admin Settings (`/admin/users`, role `admin` only): `GET` lists every admin; `POST {name, email, role}`
 adds one and emails a set-password link; `PATCH /{ADM-code} {role?, is_active?}` changes the role

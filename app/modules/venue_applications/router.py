@@ -4,6 +4,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
 
+from app.clients.google_maps import GoogleMapsClient, get_google_maps_client
 from app.clients.turnstile import TurnstileClient, get_turnstile_client
 from app.common.dependencies import DBSession, RedisClient
 from app.common.http import client_ip
@@ -23,8 +24,12 @@ from app.modules.venue_applications.service import VenueApplicationService
 router = APIRouter(prefix="/venue-applications", tags=["Venue applications"])
 
 
-def get_application_service(session: DBSession, redis: RedisClient) -> VenueApplicationService:
-    return VenueApplicationService(session, redis)
+def get_application_service(
+    session: DBSession,
+    redis: RedisClient,
+    maps: Annotated[GoogleMapsClient, Depends(get_google_maps_client)],
+) -> VenueApplicationService:
+    return VenueApplicationService(session, redis, maps)
 
 
 ApplicationServiceDep = Annotated[VenueApplicationService, Depends(get_application_service)]

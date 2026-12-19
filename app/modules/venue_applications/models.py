@@ -60,7 +60,7 @@ class VenueApplication(Entity):
     venue_name: Mapped[str] = mapped_column(String(120))
     category: Mapped[str] = mapped_column(String(16))
     # Share link from Google Maps, pasted by the applicant (google.com/maps, maps.app.goo.gl, ...).
-    # The admin checks the pin and sets the venue's latitude/longitude on approval.
+    # latitude/longitude are read from it on submit; the admin checks them on approval.
     google_maps_url: Mapped[str] = mapped_column(String(500))
     # Optional: from the form's "use my current location" button.
     latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6))

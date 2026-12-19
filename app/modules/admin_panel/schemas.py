@@ -1,13 +1,18 @@
 """The admin panel's views. Customers appear by handle with only the last 4 digits of their
 phone number: admin lists never show full numbers (CLAUDE.md, security rules)."""
 
+import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from enum import StrEnum
+from typing import Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
+from app.common.google_maps import GoogleMapsUrl
 from app.common.schemas import BaseSchema
 from app.modules.users.models import UserStatus
+from app.modules.venues.schemas import Latitude, Longitude
 
 
 class OverviewOut(BaseSchema):
@@ -35,6 +40,36 @@ class AdminVenueRow(BaseSchema):
     counter_last_seen_at: datetime | None
     notchs_total: int
     notchs_7d: int
+    # None: not located yet, so it can't show on the public map.
+    latitude: Decimal | None
+    longitude: Decimal | None
+
+
+class VenueLocationIn(BaseSchema):
+    """Where a venue is: its Google Maps link (we read the pin) or the exact coordinates, not
+    both. `area_id` can be sent with either, or on its own."""
+
+    google_maps_url: GoogleMapsUrl | None = None
+    latitude: Latitude | None = None
+    longitude: Longitude | None = None
+    area_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _one_location(self) -> Self:
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("latitude and longitude must be given together")
+        if self.google_maps_url is not None and self.latitude is not None:
+            raise ValueError("Send the Google Maps link or the coordinates, not both")
+        if self.google_maps_url is None and self.latitude is None and self.area_id is None:
+            raise ValueError("Send a Google Maps link, coordinates or an area")
+        return self
+
+
+class VenueLocationOut(BaseSchema):
+    venue_code: str
+    latitude: Decimal | None
+    longitude: Decimal | None
+    area: str | None
 
 
 class VenueStatusTarget(StrEnum):

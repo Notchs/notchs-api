@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Query
 
 from app.clients.email import EmailClient, get_email_client
+from app.clients.google_maps import GoogleMapsClient, get_google_maps_client
 from app.common.dependencies import DBSession, Pagination, RedisClient
 from app.common.schemas import CustomResponse, PaginatedResponse
 from app.modules.admin_panel.schemas import (
@@ -16,6 +17,8 @@ from app.modules.admin_panel.schemas import (
     CustomerStatusIn,
     OverviewOut,
     RevokeIn,
+    VenueLocationIn,
+    VenueLocationOut,
     VenueStatusIn,
 )
 from app.modules.admin_panel.service import AdminPanelService
@@ -73,6 +76,22 @@ async def set_venue_status(
 ) -> CustomResponse[None]:
     await panel.set_venue_status(admin, venue_code, body.status, reason=body.reason)
     return CustomResponse(message="Saved.")
+
+
+@router.patch(
+    "/venues/{venue_code}/location",
+    response_model=CustomResponse[VenueLocationOut],
+    summary="Set where a venue is, from its Google Maps link or coordinates, and its area",
+)
+async def set_venue_location(
+    venue_code: VenueCode,
+    body: VenueLocationIn,
+    admin: CurrentFullAdmin,
+    panel: PanelDep,
+    maps: Annotated[GoogleMapsClient, Depends(get_google_maps_client)],
+) -> CustomResponse[VenueLocationOut]:
+    data = await panel.set_venue_location(admin, venue_code, body, maps)
+    return CustomResponse(message="Saved.", data=data)
 
 
 @router.get(

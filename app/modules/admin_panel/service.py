@@ -10,6 +10,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.google_maps import GoogleMapsClient
 from app.common.dependencies import PaginationParams
 from app.common.schemas import PaginatedResponse
 from app.common.time import IST, ist_date
@@ -18,8 +19,10 @@ from app.modules.admin_panel.exceptions import (
     AdminCounterNotPairedException,
     AdminCustomerNotFoundException,
     AdminDeleteNotConfirmedException,
+    AdminMapsLinkUnreadableException,
     AdminNotchNotFoundException,
     AdminStatusChangeNotAllowedException,
+    AdminVenueAreaInvalidException,
     AdminVenueNotFoundException,
 )
 from app.modules.admin_panel.repository import AdminPanelRepository
@@ -29,10 +32,13 @@ from app.modules.admin_panel.schemas import (
     AdminVenueRow,
     CustomerStatusTarget,
     OverviewOut,
+    VenueLocationIn,
+    VenueLocationOut,
     VenueStatusTarget,
 )
 from app.modules.admin_users.models import AdminUser
 from app.modules.leaderboards.service import LeaderboardService
+from app.modules.locations.models import Area
 from app.modules.referrals.service import cancel_for_removed_visit
 from app.modules.scans.models import Visit, VisitStatus
 from app.modules.users.deletion import delete_customer
@@ -99,6 +105,8 @@ class AdminPanelService:
                 counter_last_seen_at=row.last_seen_at,
                 notchs_total=row.notchs_total,
                 notchs_7d=row.notchs_7d,
+                latitude=row.Venue.latitude,
+                longitude=row.Venue.longitude,
             )
             for row in rows
         ]
@@ -139,6 +147,35 @@ class AdminPanelService:
             "Admin %s changed venue %s from %s to %s", admin.id, venue.venue_code, before, target
         )
         return venue
+
+    async def set_venue_location(
+        self, admin: AdminUser, venue_code: str, body: VenueLocationIn, maps: GoogleMapsClient
+    ) -> VenueLocationOut:
+        latitude, longitude = body.latitude, body.longitude
+        if body.google_maps_url is not None:
+            # Before the venue's row is locked, so nothing waits on Google.
+            pin = await maps.find_pin(body.google_maps_url)
+            if pin is None:
+                raise AdminMapsLinkUnreadableException()
+            latitude, longitude = pin
+        venue = await self.repository.venue_by_code(venue_code, for_update=True)
+        if venue is None:
+            raise AdminVenueNotFoundException()
+        area_id = body.area_id or venue.area_id
+        area = await self.session.get(Area, area_id) if area_id else None
+        if body.area_id is not None and (area is None or area.city_id != venue.city_id):
+            raise AdminVenueAreaInvalidException()
+        venue.area_id = area_id
+        if latitude is not None:
+            venue.latitude, venue.longitude = latitude, longitude
+        await self.session.flush()
+        logger.info("Admin %s set the location of venue %s", admin.id, venue.venue_code)
+        return VenueLocationOut(
+            venue_code=venue.venue_code,
+            latitude=venue.latitude,
+            longitude=venue.longitude,
+            area=area.name if area else None,
+        )
 
     async def notchs(
         self, pagination: PaginationParams, *, venue_code: str | None, status: str | None
