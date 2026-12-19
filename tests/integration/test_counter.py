@@ -31,6 +31,7 @@ from app.modules.venues.models import (
     VenueMember,
     VenueStatus,
 )
+from tests.integration.test_scan_pipeline import make_secret_unreadable
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -172,6 +173,30 @@ async def test_display_config_needs_the_device_cookie(api: AsyncClient, owner) -
     assert ok.status_code == 200 and ok.headers["cache-control"] == "no-store"
     assert missing.status_code == made_up.status_code == 401
     assert missing.json()["error"]["code"] == "devices.not_paired"
+
+
+async def test_unreadable_secret_asks_to_pair_again(
+    api: AsyncClient, db: AsyncSession, owner, caplog
+) -> None:
+    paired = await pair(api, await pairing_token(api, owner))
+    data = paired.json()["data"]
+    device = cookie(paired, "nx_device")
+    venue = await db.get(Venue, owner["venue_id"])
+    await make_secret_unreadable(db, venue, data["totp"]["secret"])
+    await db.commit()
+
+    broken = await display_config(api, device)
+
+    assert broken.status_code == 401, broken.text
+    error = broken.json()["error"]
+    assert error["code"] == "devices.pair_again"
+    assert "paired again" in error["message"] and error["details"] is None
+    assert data["counter_id"] in caplog.text and owner["venue_code"] in caplog.text
+    assert data["totp"]["secret"] not in caplog.text and device not in caplog.text
+
+    again = await pair(api, await pairing_token(api, owner))
+    assert again.json()["data"]["counter_id"] == data["counter_id"]
+    assert (await display_config(api, cookie(again, "nx_device"))).status_code == 200
 
 
 async def test_device_cookie_is_not_a_dashboard_login(api: AsyncClient, owner) -> None:

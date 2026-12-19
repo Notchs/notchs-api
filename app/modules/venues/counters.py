@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.common import crypto
 from app.core import rate_limit
 from app.core.config import settings
+from app.core.logging import get_logger
 from app.modules.auth.enums import SubjectType, TokenType
 from app.modules.auth.exceptions import TokenInvalidException
 from app.modules.auth.one_time_tokens import OneTimeTokenService
@@ -39,7 +40,11 @@ from app.modules.venues.counter_schemas import (
     PairingLinkOut,
     TotpSettingsOut,
 )
-from app.modules.venues.exceptions import CounterNotFoundException, CounterRateLimitedException
+from app.modules.venues.exceptions import (
+    CounterNotFoundException,
+    CounterRateLimitedException,
+    DevicePairAgainException,
+)
 from app.modules.venues.models import (
     CounterDevice,
     CounterRevokeReason,
@@ -48,6 +53,8 @@ from app.modules.venues.models import (
     VenueMember,
     VenueStatus,
 )
+
+logger = get_logger(__name__)
 
 TOTP_SECRET_BYTES = 20  # 160 bits, the RFC 4226 recommendation
 ONLINE_WITHIN = timedelta(minutes=2)
@@ -201,6 +208,16 @@ class CounterService:
 
     @staticmethod
     def display_config(counter: CounterDevice, venue: Venue) -> DisplayConfigOut:
+        try:
+            secret = crypto.decrypt(counter.totp_secret_enc)
+        except crypto.DecryptionError as exc:
+            # As in scans/service.py: scans at this counter are refused until it is paired again.
+            logger.error(
+                "Counter %s at venue %s has a secret this server can't decrypt; pair it again",
+                counter.id,
+                venue.venue_code,
+            )
+            raise DevicePairAgainException() from exc
         return DisplayConfigOut(
             counter_id=counter.id,
             label=counter.label,
@@ -212,7 +229,7 @@ class CounterService:
             ),
             scan=_scan_settings(venue),
             totp=TotpSettingsOut(
-                secret=crypto.decrypt(counter.totp_secret_enc),
+                secret=secret,
                 interval_s=counter.code_interval_s,
             ),
         )
