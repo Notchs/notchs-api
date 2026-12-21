@@ -40,6 +40,7 @@ from app.modules.admin_users.models import AdminUser
 from app.modules.leaderboards.service import LeaderboardService
 from app.modules.locations.models import Area
 from app.modules.referrals.service import cancel_for_removed_visit
+from app.modules.rewards.redemptions import cancel_waiting_codes
 from app.modules.scans.models import Visit, VisitStatus
 from app.modules.users.deletion import delete_customer
 from app.modules.users.models import User, UserStatus
@@ -215,6 +216,9 @@ class AdminPanelService:
                 "Admin %s removed Notch %s at venue %s", admin.id, notch_no, venue.venue_code
             )
             await cancel_for_removed_visit(self.session, visit.id)
+            # Its 10 points at the place stop counting: codes waiting there are cancelled.
+            if visit.user_id is not None:
+                await cancel_waiting_codes(self.session, visit.user_id, venue_id=visit.venue_id)
             # Ranks are rebuilt from the database every hour; take the points off now too.
             if visit.user_id is not None:
                 try:

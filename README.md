@@ -196,6 +196,7 @@ Rules for the shared DB:
 | `visit_claims` | `claim_code` | `CLM` |
 | `admin_roles` | `admin_role_code` | `ROL` |
 | `rewards` | `reward_code` | `RWD` |
+| `reward_redemptions` | `redemption_code` | `RDM` |
 
 Add a row here when a new table gets a code. A prefix is never reused or changed.
 
@@ -670,7 +671,27 @@ Rules (team decisions, 21 Dec 2026):
 - **Rewards are off for a venue** until an admin (not a reviewer) switches them on. Until then the
   venue can only ask for early access. Switching them off keeps the rewards; customers just can't
   claim them.
-- **Venues never see who a customer is**: rewards responses carry totals only.
+- **Claiming**: a customer claims a live reward that is switched on, at a place that is live
+  with rewards on, where they have a counted Notch **today**, if their points there cover it and
+  its daily limit isn't reached (given and waiting claims count; rejected and expired ones don't).
+  Their points are locked and they get a **4-digit code for 10 minutes**. One waiting code per
+  customer per place; tapping Claim again returns the same code.
+- **At the counter**: staff type the code. Only codes claimed at their place work. Valid shows
+  what to hand over; then **give** (the points are spent) or **reject** with a reason (`stock`,
+  `person`, `changed_mind`, `other`; the points come back). Each works once; repeating the same
+  one changes nothing. A code nobody uses expires and its points come back on their own (it
+  counts as expired the moment its time is up; the row is updated when the place's codes are
+  next read). Removing the customer's Notch there, or deleting their account, cancels their
+  waiting codes.
+- **Guessing**: 4 digits are easy to guess, so wrong codes are limited to 20 per place and 10 per
+  venue login in 15 minutes (`429 rewards.too_many_wrong_codes`). An expired real code is not a
+  wrong guess. Codes are compared with `hmac.compare_digest`.
+- **Races**: a claim locks the reward's row (daily limit) and the customer's row (balance), so
+  taps at the same moment can't overspend; give and reject lock the claim. A code is unique among
+  a place's waiting codes (a partial unique index); a clash just draws another.
+- **Venues never see who a customer is**: rewards responses carry totals only, and a claim shows
+  a guest number (as in venue insights), the visit number there, "customer since" and the balance
+  before and after, fixed when it was claimed.
 - Every venue and team change is written to `audit_logs` (`app/modules/audit/service.py`).
 - WhatsApp: only the free reply to a customer's own scan may say a reward is ready. Results of a
   claim show on the passport page, never in a message we start.
@@ -682,6 +703,12 @@ Rules (team decisions, 21 Dec 2026):
 | `POST /venue/rewards/{reward_code}/send-again` | Venue owner | The same body, for a turned-down reward only (`409 rewards.not_rejected`) |
 | `PATCH /venue/rewards/{reward_code}` | Venue owner | `{is_on}`, live rewards only (`409 rewards.not_live`). Switching off always works; on needs rewards switched on for the venue |
 | `POST /venue/rewards/access-request` | Venue owner | "Ask for early access". Asking again keeps the first time |
+| `GET /venue/redemptions` | Venue owner | Today's claims (India time), newest first, and `waiting_count` |
+| `POST /venue/redemptions/check` | Venue owner | `{code}` (4 digits) → `{result: valid\|expired\|unknown, redemption}`. Expired means it ran out today |
+| `POST /venue/redemptions/{redemption_code}/give` | Venue owner | `409 rewards.code_expired` or `409 rewards.code_closed` (already rejected) |
+| `POST /venue/redemptions/{redemption_code}/reject` | Venue owner | `{reason}`. `409` as for give |
+| `POST /me/rewards/{reward_code}/claim` | Logged-in customer | `201` with the code and `expires_at`, or `200` with the code already waiting for that reward. `409`: `rewards.paused`, `rewards.place_unavailable`, `rewards.notch_today_needed`, `rewards.not_enough_points`, `rewards.daily_limit_reached`, `rewards.code_waiting` (another reward's code is waiting there). `404` for a reward that isn't approved |
+| `GET /me/redemptions/{redemption_code}` | Logged-in customer | Their own claim: `waiting`, `given`, `rejected` (with `reject_reason`), `expired` or `cancelled`. The passport checks it for the result |
 | `GET /admin/rewards?status=pending` | Admin or reviewer | Paginated, with the venue's code and name. Pending oldest first; `live` and `rejected` most recently reviewed first |
 | `POST /admin/rewards/{reward_code}/approve` | Admin or reviewer | `409 rewards.not_pending` once reviewed |
 | `POST /admin/rewards/{reward_code}/turn-down` | Admin or reviewer | `{review_note}`, 1–300 characters, shown to the venue |

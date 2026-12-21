@@ -9,8 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.audit.models import AuditLog
 from app.modules.rewards.models import Reward, RewardStatus
 from app.modules.users.models import User
-from app.modules.venues.models import Venue
+from app.modules.venues.models import Venue, VenueStatus
 from tests.integration.test_leaderboards import ledger_visit
+from tests.integration.test_scan_bot import add_customer
 
 
 def ago(**delta: float) -> datetime:
@@ -64,3 +65,24 @@ async def audit_rows(db: AsyncSession, entity_id: str) -> list[AuditLog]:
         select(AuditLog).where(AuditLog.entity_id == entity_id).order_by(AuditLog.id)
     )
     return list(rows)
+
+
+async def live_place(db: AsyncSession, venue_id: uuid.UUID) -> Venue:
+    """A live place with rewards switched on."""
+    venue = await db.get(Venue, venue_id)
+    venue.status = VenueStatus.COUNTER_LIVE
+    venue.rewards_enabled = True
+    await db.commit()
+    return venue
+
+
+async def regular(db: AsyncSession, venue: Venue, count: int, *, today: bool = True) -> User:
+    """A customer with `count` counted Notchs at the place, the newest today (or yesterday)."""
+    user = await add_customer(db)
+    for n in range(count):
+        days = n if today else n + 1
+        at = ago(seconds=30) if days == 0 else ago(days=days)
+        row = await ledger_visit(db, user, venue, 10, at=at)
+        row.visit_no_at_venue = count - n
+    await db.commit()
+    return user
