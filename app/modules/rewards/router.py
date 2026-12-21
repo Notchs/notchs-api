@@ -1,25 +1,39 @@
 """`/venue/rewards`: the logged-in venue's own rewards (`nx_venue_*` cookies).
+`/venue/redemptions`: the counter checks a customer's code, then gives or rejects the reward.
+`/me/rewards/{code}/claim` and `/me/redemptions/{code}`: a customer claims a reward and follows it.
 `/admin/rewards`: the Notchs team reviews them; reviewers may approve and turn down, only the
 role `admin` switches rewards on for a venue."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Request, status
+from fastapi import APIRouter, Depends, Path, Request, Response, status
 
-from app.common.dependencies import DBSession, Pagination
+from app.common.dependencies import DBSession, Pagination, RedisClient
 from app.common.schemas import CustomResponse, PaginatedResponse
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import actor
-from app.modules.auth.dependencies import CurrentAdmin, CurrentFullAdmin, CurrentVenueMember
+from app.modules.auth.dependencies import (
+    CurrentAdmin,
+    CurrentFullAdmin,
+    CurrentUser,
+    CurrentVenueMember,
+)
 from app.modules.rewards.models import RewardStatus
+from app.modules.rewards.redemptions import RedemptionService
 from app.modules.rewards.schemas import (
     AccessRequestOut,
     AccessRequestRow,
     AdminRewardOut,
+    CodeCheckIn,
+    CodeCheckOut,
+    MyRedemptionOut,
+    RedemptionOut,
+    RejectIn,
     RewardIn,
     RewardOut,
     RewardSwitchIn,
     TurnDownIn,
+    VenueRedemptionsOut,
     VenueRewardsOut,
     VenueRewardsStateOut,
     VenueRewardsSwitchIn,
@@ -27,9 +41,12 @@ from app.modules.rewards.schemas import (
 from app.modules.rewards.service import RewardService, reward_out
 
 venue_router = APIRouter(prefix="/venue/rewards", tags=["Venue rewards"])
+counter_router = APIRouter(prefix="/venue/redemptions", tags=["Venue rewards"])
+customer_router = APIRouter(prefix="/me", tags=["Passport rewards"])
 admin_router = APIRouter(prefix="/admin", tags=["Admin: rewards"])
 
 RewardCode = Annotated[str, Path(pattern=r"^RWD-[0-9A-Z]{8}$")]
+RedemptionCode = Annotated[str, Path(pattern=r"^RDM-[0-9A-Z]{8}$")]
 VenueCode = Annotated[str, Path(pattern=r"^VEN-[0-9A-Z]{8}$")]
 
 
@@ -38,6 +55,13 @@ def get_reward_service(session: DBSession) -> RewardService:
 
 
 RewardServiceDep = Annotated[RewardService, Depends(get_reward_service)]
+
+
+def get_redemption_service(session: DBSession, redis: RedisClient) -> RedemptionService:
+    return RedemptionService(session, redis)
+
+
+RedemptionServiceDep = Annotated[RedemptionService, Depends(get_redemption_service)]
 
 
 # --- venues -----------------------------------------------------------------------------------
@@ -113,6 +137,96 @@ async def request_rewards(
     who = actor(request, ActorType.VENUE_MEMBER, member.id)
     data = await service.request_access(member.venue_id, who)
     return CustomResponse(message="Noted. The Notchs team will call you about rewards.", data=data)
+
+
+# --- the counter ------------------------------------------------------------------------------
+
+
+@counter_router.get(
+    "",
+    response_model=CustomResponse[VenueRedemptionsOut],
+    summary="Today's claimed rewards, newest first, and how many codes are waiting",
+)
+async def todays_redemptions(
+    member: CurrentVenueMember, service: RedemptionServiceDep
+) -> CustomResponse[VenueRedemptionsOut]:
+    return CustomResponse(message="OK", data=await service.today(member.venue_id))
+
+
+@counter_router.post(
+    "/check",
+    response_model=CustomResponse[CodeCheckOut],
+    summary="Check a customer's 4-digit code: valid, expired or unknown (this place only)",
+)
+async def check_code(
+    body: CodeCheckIn, member: CurrentVenueMember, service: RedemptionServiceDep
+) -> CustomResponse[CodeCheckOut]:
+    return CustomResponse(message="OK", data=await service.check(member, body.code))
+
+
+@counter_router.post(
+    "/{redemption_code}/give",
+    response_model=CustomResponse[RedemptionOut],
+    summary="Hand the reward over: the locked points are spent",
+)
+async def give_reward(
+    redemption_code: RedemptionCode,
+    request: Request,
+    member: CurrentVenueMember,
+    service: RedemptionServiceDep,
+) -> CustomResponse[RedemptionOut]:
+    who = actor(request, ActorType.VENUE_MEMBER, member.id)
+    data = await service.give(member, redemption_code, who)
+    return CustomResponse(message="Given.", data=data)
+
+
+@counter_router.post(
+    "/{redemption_code}/reject",
+    response_model=CustomResponse[RedemptionOut],
+    summary="Refuse the reward, with a reason: the points go back to the customer",
+)
+async def reject_reward(
+    redemption_code: RedemptionCode,
+    body: RejectIn,
+    request: Request,
+    member: CurrentVenueMember,
+    service: RedemptionServiceDep,
+) -> CustomResponse[RedemptionOut]:
+    who = actor(request, ActorType.VENUE_MEMBER, member.id)
+    data = await service.reject(member, redemption_code, body.reason, who)
+    return CustomResponse(message="Rejected. The points went back.", data=data)
+
+
+# --- customers --------------------------------------------------------------------------------
+
+
+@customer_router.post(
+    "/rewards/{reward_code}/claim",
+    response_model=CustomResponse[MyRedemptionOut],
+    summary="Claim a reward at the counter: locks the points, gives a 4-digit code for 10 min",
+)
+async def claim_reward(
+    reward_code: RewardCode,
+    request: Request,
+    response: Response,
+    user: CurrentUser,
+    service: RedemptionServiceDep,
+) -> CustomResponse[MyRedemptionOut]:
+    who = actor(request, ActorType.USER, user.id)
+    data, is_new = await service.claim(user, reward_code, who)
+    response.status_code = status.HTTP_201_CREATED if is_new else status.HTTP_200_OK
+    return CustomResponse(message="Show this code at the counter.", data=data)
+
+
+@customer_router.get(
+    "/redemptions/{redemption_code}",
+    response_model=CustomResponse[MyRedemptionOut],
+    summary="One of my claims: its code, and whether it was given, rejected or ran out",
+)
+async def my_redemption(
+    redemption_code: RedemptionCode, user: CurrentUser, service: RedemptionServiceDep
+) -> CustomResponse[MyRedemptionOut]:
+    return CustomResponse(message="OK", data=await service.mine(user, redemption_code))
 
 
 # --- Notchs team ------------------------------------------------------------------------------

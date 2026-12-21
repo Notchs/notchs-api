@@ -2,13 +2,13 @@
 
 import uuid
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import Row, func, select
+from sqlalchemy import Row, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.modules.rewards.models import Reward, RewardStatus
+from app.modules.rewards.models import Redemption, RedemptionStatus, Reward, RewardStatus
 from app.modules.scans.models import Visit, VisitStatus
 from app.modules.venues.models import Venue
 
@@ -138,3 +138,201 @@ class RewardRepository:
             .group_by(Visit.user_id)
         )
         return {user_id: count for user_id, count in rows.all()}
+
+    async def counted_visits_of(
+        self, user_id: uuid.UUID, venue_id: uuid.UUID
+    ) -> tuple[int, date | None]:
+        """A customer's counted Notchs here and the day of their first."""
+        row = (
+            await self.session.execute(
+                select(func.count(), func.min(Visit.visit_date)).where(
+                    Visit.user_id == user_id,
+                    Visit.venue_id == venue_id,
+                    Visit.status == VisitStatus.VALID,
+                )
+            )
+        ).one()
+        return row[0], row[1]
+
+    async def notched_on(self, user_id: uuid.UUID, venue_id: uuid.UUID, day: date) -> bool:
+        found = await self.session.scalar(
+            select(Visit.id).where(
+                Visit.user_id == user_id,
+                Visit.venue_id == venue_id,
+                Visit.visit_date == day,
+                Visit.status == VisitStatus.VALID,
+            )
+        )
+        return found is not None
+
+    # --- redemptions --------------------------------------------------------------------
+
+    @staticmethod
+    def _holds_points(now: datetime):
+        """Given, or still waiting: the points that are spent or locked."""
+        return or_(
+            Redemption.status == RedemptionStatus.GIVEN,
+            and_(Redemption.status == RedemptionStatus.WAITING, Redemption.expires_at > now),
+        )
+
+    async def used_points_per_customer(
+        self, venue_id: uuid.UUID, now: datetime
+    ) -> dict[uuid.UUID, int]:
+        rows = await self.session.execute(
+            select(Redemption.user_id, func.sum(Redemption.points))
+            .where(Redemption.venue_id == venue_id, self._holds_points(now))
+            .group_by(Redemption.user_id)
+        )
+        return {user_id: int(points) for user_id, points in rows.all()}
+
+    async def used_points_of(self, user_id: uuid.UUID, venue_id: uuid.UUID, now: datetime) -> int:
+        points = await self.session.scalar(
+            select(func.coalesce(func.sum(Redemption.points), 0)).where(
+                Redemption.user_id == user_id,
+                Redemption.venue_id == venue_id,
+                self._holds_points(now),
+            )
+        )
+        return int(points or 0)
+
+    async def claimed_since(self, reward_id: uuid.UUID, since: datetime, now: datetime) -> int:
+        """Claims of a reward since `since` that count towards its daily limit: given, or
+        still waiting. Rejected and expired ones don't use it up."""
+        count = await self.session.scalar(
+            select(func.count())
+            .select_from(Redemption)
+            .where(
+                Redemption.reward_id == reward_id,
+                Redemption.created_at >= since,
+                self._holds_points(now),
+            )
+        )
+        return count or 0
+
+    async def expire_stale(self, venue_id: uuid.UUID, now: datetime) -> None:
+        """Waiting codes past their time become `expired` (their points are already back)."""
+        await self.session.execute(
+            update(Redemption)
+            .where(
+                Redemption.venue_id == venue_id,
+                Redemption.status == RedemptionStatus.WAITING,
+                Redemption.expires_at <= now,
+            )
+            .values(status=RedemptionStatus.EXPIRED, closed_at=Redemption.expires_at)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def cancel_waiting(
+        self, user_id: uuid.UUID, now: datetime, venue_id: uuid.UUID | None = None
+    ) -> int:
+        """Cancel a customer's waiting codes (at one place, or everywhere). Their points come
+        back. Returns how many were cancelled."""
+        query = (
+            update(Redemption)
+            .where(Redemption.user_id == user_id, Redemption.status == RedemptionStatus.WAITING)
+            .values(status=RedemptionStatus.CANCELLED, closed_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        if venue_id is not None:
+            query = query.where(Redemption.venue_id == venue_id)
+        result = await self.session.execute(query)
+        return result.rowcount or 0
+
+    async def waiting_of(
+        self, user_id: uuid.UUID, venue_id: uuid.UUID, now: datetime
+    ) -> Redemption | None:
+        return await self.session.scalar(
+            select(Redemption).where(
+                Redemption.user_id == user_id,
+                Redemption.venue_id == venue_id,
+                Redemption.status == RedemptionStatus.WAITING,
+                Redemption.expires_at > now,
+            )
+        )
+
+    async def waiting_at(self, venue_id: uuid.UUID, now: datetime) -> Sequence[Row[Any]]:
+        """The place's codes still working, with their reward's code and name."""
+        rows = await self.session.execute(
+            select(Redemption, Reward.reward_code, Reward.name)
+            .join(Reward, Reward.id == Redemption.reward_id)
+            .where(
+                Redemption.venue_id == venue_id,
+                Redemption.status == RedemptionStatus.WAITING,
+                Redemption.expires_at > now,
+            )
+        )
+        return rows.all()
+
+    async def expired_at(self, venue_id: uuid.UUID, since: datetime) -> Sequence[Row[Any]]:
+        """The place's codes that ran out since `since`, newest first, with their reward's code
+        and name."""
+        rows = await self.session.execute(
+            select(Redemption, Reward.reward_code, Reward.name)
+            .join(Reward, Reward.id == Redemption.reward_id)
+            .where(
+                Redemption.venue_id == venue_id,
+                Redemption.status == RedemptionStatus.EXPIRED,
+                Redemption.expires_at >= since,
+            )
+            .order_by(Redemption.expires_at.desc())
+        )
+        return rows.all()
+
+    async def claimed_at_venue_since(
+        self, venue_id: uuid.UUID, since: datetime
+    ) -> Sequence[Row[Any]]:
+        """The place's claims since `since`, newest first, with their reward's code and name."""
+        rows = await self.session.execute(
+            select(Redemption, Reward.reward_code, Reward.name)
+            .join(Reward, Reward.id == Redemption.reward_id)
+            .where(Redemption.venue_id == venue_id, Redemption.created_at >= since)
+            .order_by(Redemption.created_at.desc(), Redemption.id.desc())
+        )
+        return rows.all()
+
+    async def redemption_of_venue(
+        self, venue_id: uuid.UUID, redemption_code: str
+    ) -> Row[Any] | None:
+        """One of the place's claims, locked, with its reward's code and name. Another place's
+        code finds nothing."""
+        row = (
+            await self.session.execute(
+                select(Redemption, Reward.reward_code, Reward.name)
+                .join(Reward, Reward.id == Redemption.reward_id)
+                .where(
+                    Redemption.venue_id == venue_id,
+                    Redemption.redemption_code == redemption_code,
+                )
+                .with_for_update(of=Redemption)
+            )
+        ).one_or_none()
+        return row
+
+    async def redemption_of_user(self, user_id: uuid.UUID, redemption_code: str) -> Row[Any] | None:
+        """One of the customer's own claims, with the reward and the place."""
+        return (
+            await self.session.execute(
+                select(Redemption, Reward, Venue)
+                .join(Reward, Reward.id == Redemption.reward_id)
+                .join(Venue, Venue.id == Redemption.venue_id)
+                .where(
+                    Redemption.user_id == user_id,
+                    Redemption.redemption_code == redemption_code,
+                )
+            )
+        ).one_or_none()
+
+    async def given_since(
+        self, venue_id: uuid.UUID, since: datetime
+    ) -> dict[uuid.UUID, tuple[int, int]]:
+        """Rewards given at the place since `since`: per reward, how many and their points."""
+        rows = await self.session.execute(
+            select(Redemption.reward_id, func.count(), func.sum(Redemption.points))
+            .where(
+                Redemption.venue_id == venue_id,
+                Redemption.status == RedemptionStatus.GIVEN,
+                Redemption.closed_at >= since,
+            )
+            .group_by(Redemption.reward_id)
+        )
+        return {reward_id: (count, int(points)) for reward_id, count, points in rows.all()}

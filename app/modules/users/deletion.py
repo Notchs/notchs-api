@@ -26,6 +26,7 @@ from app.modules.claims.models import VisitClaim
 from app.modules.consents.service import delete_user_consents
 from app.modules.leaderboards.service import KEY_PATTERN
 from app.modules.referrals.models import Referral, StarPointsEntry
+from app.modules.rewards.redemptions import cancel_waiting_codes
 from app.modules.users.handles import free_handle
 from app.modules.users.models import User, UserStatus, UserTheme
 from app.modules.users.repository import UserRepository
@@ -62,6 +63,8 @@ async def delete_customer(
     await delete_user_consents(session, user.id)
     await session.execute(delete(VisitClaim).where(VisitClaim.user_id == user.id))
     await session.execute(delete(StarPointsEntry).where(StarPointsEntry.user_id == user.id))
+    # Claimed rewards stay, anonymous like visits; a code still waiting is cancelled.
+    await cancel_waiting_codes(session, user.id, now=now)
     await session.execute(
         delete(Referral).where(
             or_(Referral.referrer_id == user.id, Referral.referred_id == user.id)

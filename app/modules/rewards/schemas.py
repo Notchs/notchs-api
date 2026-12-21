@@ -3,7 +3,7 @@
 Venues never see who a customer is: the numbers here are totals only.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
@@ -15,6 +15,8 @@ from app.modules.rewards.models import (
     MAX_NAME_LENGTH,
     MAX_NOTE_LENGTH,
     POINTS_PER_VISIT,
+    RedemptionRejectReason,
+    RedemptionStatus,
     RewardStatus,
 )
 
@@ -158,3 +160,66 @@ class VenueRewardsStateOut(BaseSchema):
     venue_name: str
     rewards_enabled: bool
     access_requested_at: datetime | None
+
+
+# --- claims and codes -------------------------------------------------------------------------
+
+
+class RedemptionOut(BaseSchema):
+    """A claim as the counter sees it. Never who the customer is."""
+
+    redemption_code: PublicCode
+    code: str
+    guest_number: int  # Guest #12, as in venue insights
+    reward_code: PublicCode
+    reward_name: str
+    points: int
+    status: RedemptionStatus
+    claimed_at: datetime
+    expires_at: datetime
+    visit_number_here: int
+    customer_since: date
+    # Their points here before this claim, and after it if given.
+    balance_before: int
+    balance_after: int
+    reject_reason: RedemptionRejectReason | None
+    # When it was given, rejected, ran out or was cancelled.
+    closed_at: datetime | None
+
+
+class VenueRedemptionsOut(BaseSchema):
+    # Today's claims (India time), newest first.
+    redemptions: list[RedemptionOut]
+    waiting_count: int
+
+
+class CodeCheckIn(BaseSchema):
+    code: str = Field(pattern=r"^[0-9]{4}$")
+
+
+class CodeCheckOut(BaseSchema):
+    # valid: hand it over after give. expired: ran out today, the points went back.
+    # unknown: no such code working at this place.
+    result: Literal["valid", "expired", "unknown"]
+    redemption: RedemptionOut | None = None
+
+
+class RejectIn(BaseSchema):
+    reason: RedemptionRejectReason
+
+
+class MyRedemptionOut(BaseSchema):
+    """A customer's own claim: the code to show at the counter, and what happened."""
+
+    redemption_code: PublicCode
+    code: str
+    reward_code: PublicCode
+    reward_name: str
+    venue_code: PublicCode
+    venue_name: str
+    points: int
+    status: RedemptionStatus
+    claimed_at: datetime
+    expires_at: datetime
+    reject_reason: RedemptionRejectReason | None
+    closed_at: datetime | None

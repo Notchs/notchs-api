@@ -2,19 +2,19 @@
 switches rewards on for a venue. Every change goes into the audit log.
 
 Points at a place are worked out from real rows: POINTS_PER_VISIT for each counted Notch there,
-less what was spent there. Customers can't spend yet (reward codes come next), so nothing is
-spent so far. A balance never shows below zero.
+less given rewards and codes still waiting there (rewards/redemptions.py). A balance never shows
+below zero.
 """
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.dependencies import PaginationParams
 from app.common.schemas import PaginatedResponse
-from app.common.time import ist_date
+from app.common.time import IST, ist_date
 from app.core.logging import get_logger
 from app.modules.audit.service import Actor, record
 from app.modules.rewards.exceptions import (
@@ -124,11 +124,15 @@ class RewardService:
 
     async def overview(self, venue_id: uuid.UUID, now: datetime | None = None) -> VenueRewardsOut:
         venue = await self._venue(venue_id)
-        today = ist_date(now or datetime.now(UTC))
+        now = now or datetime.now(UTC)
+        today = ist_date(now)
         first_day = date(today.year, today.month, 1)
         rewards = await self.repository.rewards_of(venue_id)
         visits = await self.repository.counted_visits_since(venue_id, first_day)
-        balances = await self.balances(venue_id)
+        given = await self.repository.given_since(
+            venue_id, datetime.combine(first_day, time.min, tzinfo=IST)
+        )
+        balances = await self.balances(venue_id, now)
         rewards_on = [r.points_needed for r in rewards if r.status == RewardStatus.LIVE and r.is_on]
         return VenueRewardsOut(
             rewards_enabled=venue.rewards_enabled,
@@ -138,21 +142,25 @@ class RewardService:
             rules=RewardRules(),
             this_month=RewardsMonthOut(
                 visits=visits,
-                # Nothing can be given before reward codes exist (the next step).
-                rewards_given=0,
-                points_spent=0,
+                rewards_given=sum(count for count, _ in given.values()),
+                points_spent=sum(points for _, points in given.values()),
                 points_earned=visits * POINTS_PER_VISIT,
             ),
             points_customers_hold=sum(balances.values()),
             customers_close_to_reward=close_to_reward(list(balances.values()), rewards_on),
-            rewards=[reward_out(reward) for reward in rewards],
+            rewards=[reward_out(reward, given.get(reward.id, (0, 0))[0]) for reward in rewards],
         )
 
-    async def balances(self, venue_id: uuid.UUID) -> dict[uuid.UUID, int]:
-        """Each customer's points at this venue: POINTS_PER_VISIT per counted Notch, never
-        below zero."""
+    async def balances(self, venue_id: uuid.UUID, now: datetime) -> dict[uuid.UUID, int]:
+        """Each customer's points at this venue that they can still spend: POINTS_PER_VISIT per
+        counted Notch, less given rewards and codes still waiting. Never below zero: after a
+        removed Notch the next visits fill the gap first."""
         visits = await self.repository.counted_visits_per_customer(venue_id)
-        return {user_id: max(0, count * POINTS_PER_VISIT) for user_id, count in visits.items()}
+        used = await self.repository.used_points_per_customer(venue_id, now)
+        return {
+            user_id: max(0, count * POINTS_PER_VISIT - used.get(user_id, 0))
+            for user_id, count in visits.items()
+        }
 
     async def suggest(self, venue_id: uuid.UUID, body: RewardIn, who: Actor) -> Reward:
         """A new reward, waiting for the Notchs team."""

@@ -17,6 +17,8 @@ from app.modules.locations.router import router as cities_router
 from app.modules.passport.router import router as passport_router
 from app.modules.referrals.router import router as referrals_router
 from app.modules.rewards.router import admin_router as admin_rewards_router
+from app.modules.rewards.router import counter_router as venue_redemptions_router
+from app.modules.rewards.router import customer_router as my_rewards_router
 from app.modules.rewards.router import venue_router as venue_rewards_router
 from app.modules.tags.router import admin_router as admin_tags_router
 from app.modules.tags.router import venue_router as venue_tags_router
@@ -54,6 +56,8 @@ api_router.include_router(venue_profile_router)
 api_router.include_router(venue_insights_router)
 api_router.include_router(venue_rewards_router)
 api_router.include_router(admin_rewards_router)
+api_router.include_router(venue_redemptions_router)
+api_router.include_router(my_rewards_router)
 api_router.include_router(display_router)
 api_router.include_router(whatsapp_router)
 api_router.include_router(whatsapp_dev_router)
