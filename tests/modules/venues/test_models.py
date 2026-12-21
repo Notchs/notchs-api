@@ -48,6 +48,9 @@ SPEC_COLUMNS = {
     "google_place_id": True,
     "price_range": True,
     "logo_s3_key": True,
+    # Rewards at each place (0014).
+    "rewards_enabled": False,
+    "rewards_requested_at": True,
 }
 
 

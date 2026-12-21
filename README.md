@@ -195,6 +195,7 @@ Rules for the shared DB:
 | `venue_applications` | `application_code` | `APP` |
 | `visit_claims` | `claim_code` | `CLM` |
 | `admin_roles` | `admin_role_code` | `ROL` |
+| `rewards` | `reward_code` | `RWD` |
 
 Add a row here when a new table gets a code. A prefix is never reused or changed.
 
@@ -646,6 +647,46 @@ no starter list, so venues have nothing to pick until an admin adds tags.
 | `GET`, `PUT /venue/items` | Venue owner | `{tag_ids}` in menu order: the bot's "What did you try?" menu. At most 10, kind `item` only |
 
 Pickers get their options from `GET /api/v1/dropdowns/tags?kind=item`.
+
+## Rewards at each place
+
+A venue offers free items ("Free Cold Coffee") for points customers earn **at that venue**. The
+Notchs team approves each item. This is separate from the monthly reward (`GET /me/reward`).
+
+Rules (team decisions, 21 Dec 2026):
+
+- **Points at a place** are 10 for each counted Notch there, and a customer's visits to one place
+  count once a day (India time). They are worked out from real rows, never stored, and can be spent
+  only at that place. Spending never touches `points_ledger`, City XP or ranks. Points never expire,
+  and they stay when a place leaves Notchs (its rewards just can't be claimed).
+- **A removed Notch** (`POST /admin/venues/{code}/notchs/{n}/revoke`) stops counting at once: its
+  10 points come off the balance there. If that takes the balance below what was already spent,
+  the balance shows 0 and the next visits fill the gap before anything can be claimed again. The
+  venue never sees a debt.
+- **Approval**: a venue suggests a reward (`pending`). Reviewers and admins approve it (`live`, off
+  until the venue switches it on) or turn it down with a note the venue sees (`rejected`). A
+  turned-down reward can be edited and sent again. Nothing is deleted. A venue can have at most 5
+  waiting at once.
+- **Rewards are off for a venue** until an admin (not a reviewer) switches them on. Until then the
+  venue can only ask for early access. Switching them off keeps the rewards; customers just can't
+  claim them.
+- **Venues never see who a customer is**: rewards responses carry totals only.
+- Every venue and team change is written to `audit_logs` (`app/modules/audit/service.py`).
+- WhatsApp: only the free reply to a customer's own scan may say a reward is ready. Results of a
+  claim show on the passport page, never in a message we start.
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /venue/rewards` | Venue owner | `rewards_enabled`, `access_requested_at`, `rules`, `this_month` (`visits`, `rewards_given`, `points_spent`, `points_earned`), `points_customers_hold`, `customers_close_to_reward` (10 points or less from their next reward that is on) and `rewards`, newest sent first |
+| `POST /venue/rewards` | Venue owner | `{name, points_needed, cost_rupees?, daily_limit?, note?}`. `points_needed` is 30, 50, 80, 100 or 150. The name gets "Free " in front if missing (60 characters at most); `note` up to 300. `403 rewards.not_enabled` while rewards are off; `409 rewards.too_many_pending` past 5 |
+| `POST /venue/rewards/{reward_code}/send-again` | Venue owner | The same body, for a turned-down reward only (`409 rewards.not_rejected`) |
+| `PATCH /venue/rewards/{reward_code}` | Venue owner | `{is_on}`, live rewards only (`409 rewards.not_live`). Switching off always works; on needs rewards switched on for the venue |
+| `POST /venue/rewards/access-request` | Venue owner | "Ask for early access". Asking again keeps the first time |
+| `GET /admin/rewards?status=pending` | Admin or reviewer | Paginated, with the venue's code and name. Pending oldest first; `live` and `rejected` most recently reviewed first |
+| `POST /admin/rewards/{reward_code}/approve` | Admin or reviewer | `409 rewards.not_pending` once reviewed |
+| `POST /admin/rewards/{reward_code}/turn-down` | Admin or reviewer | `{review_note}`, 1–300 characters, shown to the venue |
+| `GET /admin/rewards/access-requests` | Admin | Venues that asked and don't have rewards yet, oldest first |
+| `PATCH /admin/venues/{venue_code}/rewards` | Admin | `{rewards_enabled}` |
 
 ## Dropdowns
 
