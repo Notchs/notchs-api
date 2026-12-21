@@ -20,6 +20,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     text,
     true,
 )
@@ -176,6 +177,10 @@ class Venue(Entity):
     price_range: Mapped[int | None] = mapped_column(SmallInteger)
     # S3 object key, never a full URL. `photo_s3_key` stays the cover photo.
     logo_s3_key: Mapped[str | None] = mapped_column(String(255))
+    # Rewards at this place (rewards module): off until the Notchs team switches them on.
+    rewards_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # When the venue first asked for rewards ("Ask for early access"). Kept after switching on.
+    rewards_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class VenuePhoto(Entity):

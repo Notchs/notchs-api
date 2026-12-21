@@ -14,6 +14,7 @@ from app.modules.consents.models import Consent
 from app.modules.feedback.models import VisitFeedback
 from app.modules.locations.models import Area, City
 from app.modules.referrals.models import Referral, StarPointsEntry
+from app.modules.rewards.models import Reward
 from app.modules.scans.models import PointsEntry, ScanSession, Visit
 from app.modules.tags.models import Tag, VenueItem, VenueTag, VisitTag
 from app.modules.users.models import User
@@ -34,6 +35,7 @@ __all__ = [
     "CounterDevice",
     "PointsEntry",
     "Referral",
+    "Reward",
     "ScanSession",
     "StarPointsEntry",
     "Tag",
