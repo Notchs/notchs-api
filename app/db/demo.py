@@ -1,18 +1,20 @@
-"""Demo cafés for pitching to venue owners: 20 made-up cafés in Rajkot, no customers or visits.
+"""Demo cafés for pitching to venue owners: 30 made-up cafés in Rajkot, no customers or visits.
 
-    python -m app.cli seed-demo            # add them (does nothing if they are already there)
+    python -m app.cli seed-demo            # add the ones not there yet
     python -m app.cli seed-demo --remove   # take them out again
     python -m app.cli seed-demo --shared   # on the shared database (team decision, 14 Nov 2026)
 
 The cafés are invented, never real places, so no real business is listed as if it had joined,
 and each says so in its `about` text. Without `--shared` it runs only on a local database or a
 `dev_<name>` schema. CLAUDE.md §4 keeps made-up data out of `public`; the team agreed to these
-20 demo cafés there on 14 Nov 2026, so `--shared` must be asked for by name.
+demo cafés there on 14 Nov 2026, so `--shared` must be asked for by name.
 """
 
+import random
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, make_url, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +30,9 @@ CITY_SLUG = "rajkot"
 SCAN_CODE_PREFIX = "DM"
 DEMO_NOTE = "Demo café for showing Notchs. Not a real place."
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "db", "postgres"}
+IST = ZoneInfo("Asia/Kolkata")
+# Demo cafés "joined" between 9 am and 9 pm on different days of last month.
+OPEN_HOUR, CLOSE_HOUR = 9, 21
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +64,16 @@ CAFES = (
     DemoCafe("Oak & Elaichi", "amin-marg", 2, "Cardamom cappuccino and cake."),
     DemoCafe("Second Shift Café", "kalawad-road", 1, "Opens after college, closes late."),
     DemoCafe("Tapri Studio", "yagnik-road", 1, "Chai, music nights and open mics."),
+    DemoCafe("Masala Mug", "mavdi", 1, "Masala chai in big mugs, evening crowd."),
+    DemoCafe("Bun Maska Bureau", "university-road", 1, "Bun maska, cutting chai and exam talk."),
+    DemoCafe("Green Door Café", "nana-mava", 2, "Plants, pour-overs and slow afternoons."),
+    DemoCafe("Cutting & Co.", "kotecha-chowk", 1, "Cutting chai and quick bites."),
+    DemoCafe("Rangilo Roast", "gondal-road", 2, "Bright cups and Gujarati snacks."),
+    DemoCafe("Half Moon Café", "indira-circle", 2, "Cold coffee and late-night fries."),
+    DemoCafe("Lime Tree Café", "race-course", 2, "Lemon iced tea under the trees."),
+    DemoCafe("Kadak Corner", "raiya-road", 1, "Strong chai, open early."),
+    DemoCafe("Sunday Sip", "amin-marg", 2, "Brunch plates and frappés."),
+    DemoCafe("Station Brew", "yagnik-road", 1, "Quick coffee on the way to work."),
 )
 
 
@@ -90,6 +105,27 @@ def slugify(name: str) -> str:
     return "-".join("".join(c if c.isalnum() else " " for c in text).split())
 
 
+def scan_code(number: int, cafe: DemoCafe) -> str:
+    """'DM01BREW': the DM prefix marks demo cafés; the number keeps every code unique."""
+    return f"{SCAN_CODE_PREFIX}{number:02d}{slugify(cafe.name).replace('-', '')[:4].upper()}"
+
+
+def onboarding_times(now: datetime) -> list[datetime]:
+    """One different date and time last month (in India) per demo café, in CAFES order, so
+    nothing looks like it joined this month. Same answer for the same month."""
+    this_month = now.astimezone(IST).date().replace(day=1)
+    last_month = (this_month - timedelta(days=1)).replace(day=1)
+    days = (this_month - last_month).days
+    minutes_a_day = (CLOSE_HOUR - OPEN_HOUR) * 60
+    slots = random.Random(last_month.toordinal()).sample(range(days * minutes_a_day), len(CAFES))
+    times = []
+    for slot in slots:
+        day, minute = divmod(slot, minutes_a_day)
+        local = datetime.combine(last_month + timedelta(days=day), time(OPEN_HOUR), tzinfo=IST)
+        times.append((local + timedelta(minutes=minute)).astimezone(UTC))
+    return times
+
+
 async def _demo_venue_ids(session: AsyncSession) -> list[uuid.UUID]:
     rows = await session.scalars(
         select(Venue.id).where(Venue.scan_code.like(f"{SCAN_CODE_PREFIX}%"))
@@ -98,36 +134,64 @@ async def _demo_venue_ids(session: AsyncSession) -> list[uuid.UUID]:
 
 
 async def seed_demo(session: AsyncSession, *, now: datetime | None = None) -> int:
-    """Add the demo cafés. Returns how many were added (0 when they are already there)."""
-    if await _demo_venue_ids(session):
-        return 0
+    """Add the demo cafés that are not there yet, each "joined" last month (onboarding_times).
+    Returns how many were added."""
     city = await session.scalar(select(City).where(City.slug == CITY_SLUG))
     if city is None:
         raise LookupError("Rajkot is missing: run `python -m app.cli seed` first.")
+    existing = set(
+        await session.scalars(
+            select(Venue.scan_code).where(Venue.scan_code.like(f"{SCAN_CODE_PREFIX}%"))
+        )
+    )
     areas = {a.slug: a for a in await session.scalars(select(Area).where(Area.city_id == city.id))}
-    now = now or datetime.now(UTC)
-    for i, cafe in enumerate(CAFES, start=1):
+    joined = onboarding_times(now or datetime.now(UTC))
+    added = 0
+    for number, cafe in enumerate(CAFES, start=1):
+        code = scan_code(number, cafe)
+        if code in existing:
+            continue
         area = areas[cafe.area_slug]
-        slug = slugify(cafe.name)
+        at = joined[number - 1]
         session.add(
             Venue(
                 city_id=city.id,
                 area_id=area.id,
                 name=cafe.name,
-                slug=slug,
+                slug=slugify(cafe.name),
                 category=VenueCategory.CAFE,
-                scan_code=f"{SCAN_CODE_PREFIX}{i:02d}{slug.replace('-', '')[:4].upper()}",
+                scan_code=code,
                 address=f"{area.name}, Rajkot",
                 description=cafe.description,
                 about=DEMO_NOTE,
                 price_range=cafe.price_range,
                 status=VenueStatus.COUNTER_LIVE,
-                signed_at=now,
-                live_at=now,
+                signed_at=at,
+                live_at=at,
+                created_at=at,
+                updated_at=at,
             )
         )
+        added += 1
     await session.flush()
-    return len(CAFES)
+    return added
+
+
+async def redate_demo(session: AsyncSession, *, now: datetime | None = None) -> int:
+    """Move the demo cafés already there to their dates last month. Returns how many moved."""
+    joined = onboarding_times(now or datetime.now(UTC))
+    moved = 0
+    for number, cafe in enumerate(CAFES, start=1):
+        venue = await session.scalar(
+            select(Venue).where(Venue.scan_code == scan_code(number, cafe))
+        )
+        if venue is None:
+            continue
+        at = joined[number - 1]
+        venue.signed_at = venue.live_at = venue.created_at = at
+        moved += 1
+    await session.flush()
+    return moved
 
 
 async def remove_demo(session: AsyncSession) -> int:
