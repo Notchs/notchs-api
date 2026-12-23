@@ -27,6 +27,7 @@ from app.modules.rewards.schemas import (
     CodeCheckIn,
     CodeCheckOut,
     MyRedemptionOut,
+    MyRewardsOut,
     RedemptionOut,
     RejectIn,
     RewardIn,
@@ -198,6 +199,17 @@ async def reject_reward(
 
 
 # --- customers --------------------------------------------------------------------------------
+
+
+@customer_router.get(
+    "/rewards",
+    response_model=CustomResponse[MyRewardsOut],
+    summary="My rewards: each place's rewards that are on, my points there, a code waiting",
+)
+async def my_rewards(
+    user: CurrentUser, service: RedemptionServiceDep
+) -> CustomResponse[MyRewardsOut]:
+    return CustomResponse(message="OK", data=await service.my_rewards(user))
 
 
 @customer_router.post(

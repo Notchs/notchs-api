@@ -57,9 +57,13 @@ from app.modules.rewards.models import (
 from app.modules.rewards.repository import RewardRepository
 from app.modules.rewards.schemas import (
     CodeCheckOut,
+    MyPlaceRewardsOut,
     MyRedemptionOut,
+    MyRewardOut,
+    MyRewardsOut,
     RedemptionOut,
     VenueRedemptionsOut,
+    visits_needed,
 )
 from app.modules.users.models import User
 from app.modules.venue_insights.repository import InsightsRepository
@@ -225,6 +229,68 @@ class RedemptionService:
         if row is None:
             raise RedemptionNotFoundException()
         return self._mine(row[0], row[1], row[2], now or datetime.now(UTC))
+
+    async def my_rewards(self, user: User, now: datetime | None = None) -> MyRewardsOut:
+        """The rewards the customer can see, at each place where they have a counted Notch,
+        with their points there. Read only: claiming stays in `claim`, which checks again."""
+        now = now or datetime.now(UTC)
+        visits = await self.repository.my_visits_per_venue(user.id, ist_date(now))
+        rows = await self.repository.claimable_rewards_at(list(visits))
+        waiting = {
+            redemption.venue_id: (redemption, reward, venue)
+            for redemption, reward, venue in await self.repository.my_waiting(user.id, now)
+        }
+        if not rows and not waiting:
+            return MyRewardsOut(places=[])
+        used = await self.repository.my_used_points_per_venue(user.id, now)
+        limited = [reward.id for reward, _ in rows if reward.daily_limit is not None]
+        claimed = await self.repository.claimed_today_per_reward(limited, start_of_day(now), now)
+
+        def place_of(venue) -> MyPlaceRewardsOut:
+            count, notched_today = visits.get(venue.id, (0, False))
+            code = waiting.get(venue.id)
+            return MyPlaceRewardsOut(
+                venue_code=venue.venue_code,
+                venue_name=venue.name,
+                points=max(0, count * POINTS_PER_VISIT - used.get(venue.id, 0)),
+                counted_visits=count,
+                notched_today=notched_today,
+                rewards=[],
+                waiting=self._mine(*code, now) if code else None,
+            )
+
+        places: dict[uuid.UUID, MyPlaceRewardsOut] = {}
+        for reward, venue in rows:
+            place = places.get(venue.id)
+            if place is None:
+                place = places[venue.id] = place_of(venue)
+            sold_out = (
+                reward.daily_limit is not None and claimed.get(reward.id, 0) >= reward.daily_limit
+            )
+            to_go = max(0, reward.points_needed - place.points)
+            place.rewards.append(
+                MyRewardOut(
+                    reward_code=reward.reward_code,
+                    name=reward.name,
+                    points_needed=reward.points_needed,
+                    visits_needed=visits_needed(reward.points_needed),
+                    points_to_go=to_go,
+                    sold_out_today=sold_out,
+                    can_claim=(
+                        to_go == 0
+                        and place.notched_today
+                        and not sold_out
+                        and place.waiting is None
+                    ),
+                )
+            )
+        # A code still works after its reward is paused: keep showing it.
+        for venue_id, (_, _, venue) in waiting.items():
+            if venue_id not in places:
+                places[venue_id] = place_of(venue)
+        return MyRewardsOut(
+            places=sorted(places.values(), key=lambda place: place.venue_name.lower())
+        )
 
     @staticmethod
     def _mine(redemption, reward, venue, now: datetime) -> MyRedemptionOut:

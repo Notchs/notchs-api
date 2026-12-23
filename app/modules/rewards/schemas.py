@@ -223,3 +223,43 @@ class MyRedemptionOut(BaseSchema):
     expires_at: datetime
     reject_reason: RedemptionRejectReason | None
     closed_at: datetime | None
+
+
+# --- a customer's rewards ---------------------------------------------------------------------
+
+
+class MyRewardOut(BaseSchema):
+    """A reward the customer can see at a place."""
+
+    reward_code: PublicCode
+    name: str
+    points_needed: int
+    visits_needed: int
+    # Points still to collect here before it can be claimed. 0 when they have enough.
+    points_to_go: int
+    # Its daily limit is used up for today (India time).
+    sold_out_today: bool
+    # They can tap Claim now: enough points, a Notch here today, not sold out, no other code
+    # waiting here.
+    can_claim: bool
+
+
+class MyPlaceRewardsOut(BaseSchema):
+    venue_code: PublicCode
+    venue_name: str
+    # Points they can spend here: POINTS_PER_VISIT per counted Notch, less rewards given and
+    # codes still waiting.
+    points: int
+    counted_visits: int
+    # Claims need a Notch here today.
+    notched_today: bool
+    # Cheapest first.
+    rewards: list[MyRewardOut]
+    # A code still working here, if they claimed one.
+    waiting: MyRedemptionOut | None
+
+
+class MyRewardsOut(BaseSchema):
+    points_per_visit: int = POINTS_PER_VISIT
+    # Places where they have a counted Notch and rewards are on, by name.
+    places: list[MyPlaceRewardsOut]

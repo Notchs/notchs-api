@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.rewards.models import Redemption, RedemptionStatus, Reward, RewardStatus
 from app.modules.scans.models import Visit, VisitStatus
-from app.modules.venues.models import Venue
+from app.modules.venues.models import Venue, VenueStatus
 
 
 class RewardRepository:
@@ -336,3 +336,82 @@ class RewardRepository:
             .group_by(Redemption.reward_id)
         )
         return {reward_id: (count, int(points)) for reward_id, count, points in rows.all()}
+
+    # --- a customer's rewards ---------------------------------------------------------------
+
+    async def my_visits_per_venue(
+        self, user_id: uuid.UUID, today: date
+    ) -> dict[uuid.UUID, tuple[int, bool]]:
+        """Per place: the customer's counted Notchs there, and whether one is from today."""
+        rows = await self.session.execute(
+            select(
+                Visit.venue_id,
+                func.count(),
+                func.bool_or(Visit.visit_date == today),
+            )
+            .where(Visit.user_id == user_id, Visit.status == VisitStatus.VALID)
+            .group_by(Visit.venue_id)
+        )
+        return {venue_id: (count, bool(today_too)) for venue_id, count, today_too in rows.all()}
+
+    async def my_used_points_per_venue(
+        self, user_id: uuid.UUID, now: datetime
+    ) -> dict[uuid.UUID, int]:
+        """Per place: the customer's points spent there or locked by a waiting code."""
+        rows = await self.session.execute(
+            select(Redemption.venue_id, func.sum(Redemption.points))
+            .where(Redemption.user_id == user_id, self._holds_points(now))
+            .group_by(Redemption.venue_id)
+        )
+        return {venue_id: int(points) for venue_id, points in rows.all()}
+
+    async def claimable_rewards_at(self, venue_ids: Sequence[uuid.UUID]) -> Sequence[Row[Any]]:
+        """Rewards customers can see at these places: approved and switched on, at a live place
+        with rewards on. Each with its place, cheapest first."""
+        if not venue_ids:
+            return []
+        rows = await self.session.execute(
+            select(Reward, Venue)
+            .join(Venue, Venue.id == Reward.venue_id)
+            .where(
+                Reward.venue_id.in_(venue_ids),
+                Reward.status == RewardStatus.LIVE,
+                Reward.is_on.is_(True),
+                Venue.rewards_enabled.is_(True),
+                Venue.status == VenueStatus.COUNTER_LIVE,
+                Venue.deleted_at.is_(None),
+            )
+            .order_by(Venue.name, Reward.points_needed, Reward.id)
+        )
+        return rows.all()
+
+    async def claimed_today_per_reward(
+        self, reward_ids: Sequence[uuid.UUID], since: datetime, now: datetime
+    ) -> dict[uuid.UUID, int]:
+        """Claims since `since` that use up each reward's daily limit (given or still waiting)."""
+        if not reward_ids:
+            return {}
+        rows = await self.session.execute(
+            select(Redemption.reward_id, func.count())
+            .where(
+                Redemption.reward_id.in_(reward_ids),
+                Redemption.created_at >= since,
+                self._holds_points(now),
+            )
+            .group_by(Redemption.reward_id)
+        )
+        return {reward_id: count for reward_id, count in rows.all()}
+
+    async def my_waiting(self, user_id: uuid.UUID, now: datetime) -> Sequence[Row[Any]]:
+        """The customer's codes still working, with their reward and place."""
+        rows = await self.session.execute(
+            select(Redemption, Reward, Venue)
+            .join(Reward, Reward.id == Redemption.reward_id)
+            .join(Venue, Venue.id == Redemption.venue_id)
+            .where(
+                Redemption.user_id == user_id,
+                Redemption.status == RedemptionStatus.WAITING,
+                Redemption.expires_at > now,
+            )
+        )
+        return rows.all()
