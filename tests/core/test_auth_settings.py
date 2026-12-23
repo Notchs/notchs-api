@@ -9,6 +9,13 @@ STRONG = "x" * 40
 DEPLOYED = {"JWT_SECRET": STRONG, "TOTP_ENCRYPTION_KEY": Fernet.generate_key().decode()}
 
 
+@pytest.fixture(autouse=True)
+def no_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only what each test passes: a developer's own .env (DEBUG=true, local test values) must
+    not change the answer, as it never does in CI."""
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+
+
 def test_local_runs_with_the_dev_defaults() -> None:
     settings = Settings(ENVIRONMENT="local")
 
@@ -21,6 +28,17 @@ def test_local_runs_with_the_dev_defaults() -> None:
 def test_deployed_environments_need_a_real_jwt_secret(environment: str, secret: str) -> None:
     with pytest.raises(ValidationError, match="JWT_SECRET"):
         Settings(ENVIRONMENT=environment, JWT_SECRET=secret)
+
+
+@pytest.mark.parametrize("environment", ["staging", "production"])
+def test_deployed_environments_cannot_run_in_debug_mode(environment: str) -> None:
+    # Debug mode would send stack traces to clients.
+    with pytest.raises(ValidationError, match="DEBUG is only allowed"):
+        Settings(ENVIRONMENT=environment, **DEPLOYED, DEBUG=True)
+
+
+def test_debug_mode_is_fine_locally() -> None:
+    assert Settings(ENVIRONMENT="local", DEBUG=True).DEBUG is True
 
 
 def test_deployed_environments_cannot_disable_turnstile() -> None:

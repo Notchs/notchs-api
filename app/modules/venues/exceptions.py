@@ -32,6 +32,16 @@ class VenueLocationInvalidException(BadRequestException):
     message = "The city or area does not exist, or the area is not in this city."
 
 
+class VenueMapCityNotFoundException(NotFoundException):
+    error_code = "venues.map_city_not_found"
+    message = "This city has no map."
+
+
+class VenueMapRateLimitedException(TooManyRequestsException):
+    error_code = "venues.map_rate_limited"
+    message = "Too many requests. Please try again in a minute."
+
+
 class CounterNotFoundException(NotFoundException):
     error_code = "counters.not_found"
     message = "This venue has no counter phone yet."
@@ -40,6 +50,13 @@ class CounterNotFoundException(NotFoundException):
 class DeviceNotPairedException(UnauthorizedException):
     error_code = "devices.not_paired"
     message = "This phone is not paired with a venue. Ask the venue owner for a pairing link."
+
+
+class DevicePairAgainException(UnauthorizedException):
+    """Paired, but this server can't read the counter's secret. Only pairing again fixes it."""
+
+    error_code = "devices.pair_again"
+    message = "This phone needs to be paired again. Ask the venue owner for a new pairing link."
 
 
 class CounterRateLimitedException(TooManyRequestsException):

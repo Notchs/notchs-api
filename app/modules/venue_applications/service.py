@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.email import EmailMessage
+from app.clients.google_maps import GoogleMapsClient
 from app.core import rate_limit
 from app.core.config import settings
 from app.modules.auth import messages as auth_messages
@@ -46,8 +47,9 @@ CODE_PURPOSE_TEXT = "verify your email for your Notchs venue application"
 
 
 class VenueApplicationService:
-    def __init__(self, session: AsyncSession, redis: Redis) -> None:
+    def __init__(self, session: AsyncSession, redis: Redis, maps: GoogleMapsClient) -> None:
         self.session = session
+        self.maps = maps
         self.codes = EmailCodes(redis)
         self.redis = redis
 
@@ -86,6 +88,12 @@ class VenueApplicationService:
         ):
             raise ApplicationRateLimitedException()
 
+        fields = form.model_dump(exclude={"verification_token", "phone"})
+        # Before the first query, so no database connection waits on Google. Without a pin the
+        # application still goes through: the admin sets the location.
+        if form.latitude is None and (pin := await self.maps.find_pin(form.google_maps_url)):
+            fields |= pin._asdict()
+
         city = await self.session.get(City, form.city_id)
         if city is None or city.status != CityStatus.LIVE:
             raise ApplicationCityInvalidException()
@@ -93,7 +101,7 @@ class VenueApplicationService:
             raise ApplicationDuplicateException()
 
         application = VenueApplication(
-            **form.model_dump(exclude={"verification_token", "phone"}),
+            **fields,
             phone_e164=form.phone,
             email=email,
             email_verified_at=datetime.now(UTC),

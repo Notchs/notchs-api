@@ -10,6 +10,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.google_maps import GoogleMapsClient
 from app.common.dependencies import PaginationParams
 from app.common.schemas import PaginatedResponse
 from app.common.time import IST, ist_date
@@ -18,8 +19,10 @@ from app.modules.admin_panel.exceptions import (
     AdminCounterNotPairedException,
     AdminCustomerNotFoundException,
     AdminDeleteNotConfirmedException,
+    AdminMapsLinkUnreadableException,
     AdminNotchNotFoundException,
     AdminStatusChangeNotAllowedException,
+    AdminVenueAreaInvalidException,
     AdminVenueNotFoundException,
 )
 from app.modules.admin_panel.repository import AdminPanelRepository
@@ -29,11 +32,15 @@ from app.modules.admin_panel.schemas import (
     AdminVenueRow,
     CustomerStatusTarget,
     OverviewOut,
+    VenueLocationIn,
+    VenueLocationOut,
     VenueStatusTarget,
 )
 from app.modules.admin_users.models import AdminUser
 from app.modules.leaderboards.service import LeaderboardService
+from app.modules.locations.models import Area
 from app.modules.referrals.service import cancel_for_removed_visit
+from app.modules.rewards.redemptions import cancel_waiting_codes
 from app.modules.scans.models import Visit, VisitStatus
 from app.modules.users.deletion import delete_customer
 from app.modules.users.models import User, UserStatus
@@ -71,7 +78,7 @@ class AdminPanelService:
             datetime.combine(today, time(), IST),
             datetime.combine(week_ago, time(), IST),
         )
-        return OverviewOut(as_of=now, **counts)
+        return OverviewOut(calculated_at=now, **counts)
 
     async def venues(
         self, pagination: PaginationParams, *, status: str | None, q: str | None
@@ -97,8 +104,10 @@ class AdminPanelService:
                 and row.last_seen_at is not None
                 and now - row.last_seen_at <= ONLINE_WITHIN,
                 counter_last_seen_at=row.last_seen_at,
-                notchs_total=row.notchs_total,
-                notchs_7d=row.notchs_7d,
+                total_notchs=row.total_notchs,
+                notchs_last_7_days=row.notchs_last_7_days,
+                latitude=row.Venue.latitude,
+                longitude=row.Venue.longitude,
             )
             for row in rows
         ]
@@ -140,6 +149,35 @@ class AdminPanelService:
         )
         return venue
 
+    async def set_venue_location(
+        self, admin: AdminUser, venue_code: str, body: VenueLocationIn, maps: GoogleMapsClient
+    ) -> VenueLocationOut:
+        latitude, longitude = body.latitude, body.longitude
+        if body.google_maps_url is not None:
+            # Before the venue's row is locked, so nothing waits on Google.
+            pin = await maps.find_pin(body.google_maps_url)
+            if pin is None:
+                raise AdminMapsLinkUnreadableException()
+            latitude, longitude = pin
+        venue = await self.repository.venue_by_code(venue_code, for_update=True)
+        if venue is None:
+            raise AdminVenueNotFoundException()
+        area_id = body.area_id or venue.area_id
+        area = await self.session.get(Area, area_id) if area_id else None
+        if body.area_id is not None and (area is None or area.city_id != venue.city_id):
+            raise AdminVenueAreaInvalidException()
+        venue.area_id = area_id
+        if latitude is not None:
+            venue.latitude, venue.longitude = latitude, longitude
+        await self.session.flush()
+        logger.info("Admin %s set the location of venue %s", admin.id, venue.venue_code)
+        return VenueLocationOut(
+            venue_code=venue.venue_code,
+            latitude=venue.latitude,
+            longitude=venue.longitude,
+            area=area.name if area else None,
+        )
+
     async def notchs(
         self, pagination: PaginationParams, *, venue_code: str | None, status: str | None
     ) -> PaginatedResponse[AdminNotchRow]:
@@ -178,6 +216,9 @@ class AdminPanelService:
                 "Admin %s removed Notch %s at venue %s", admin.id, notch_no, venue.venue_code
             )
             await cancel_for_removed_visit(self.session, visit.id)
+            # Its 10 points at the place stop counting: codes waiting there are cancelled.
+            if visit.user_id is not None:
+                await cancel_waiting_codes(self.session, visit.user_id, venue_id=visit.venue_id)
             # Ranks are rebuilt from the database every hour; take the points off now too.
             if visit.user_id is not None:
                 try:
@@ -199,11 +240,11 @@ class AdminPanelService:
             AdminCustomerRow(
                 handle=row.User.handle,
                 name=row.User.name,
-                phone_last4=f"…{row.User.phone_e164[-4:]}",
+                phone_last_4_digits=f"…{row.User.phone_e164[-4:]}",
                 city=row.city,
                 status=row.User.status,
-                founding_member_no=row.User.founding_member_no,
-                notchs=row.notchs,
+                founding_member_number=row.User.founding_member_no,
+                total_notchs=row.total_notchs,
                 joined_at=row.User.created_at,
                 last_seen_at=row.User.last_seen_at,
             )
@@ -251,11 +292,11 @@ def _notch_row(
     return AdminNotchRow(
         venue_code=venue_code,
         venue_name=venue_name,
-        notch_no=visit.notch_no,
+        notch_number=visit.notch_no,
         customer_handle=handle,
         visit_date=visit.visit_date,
         visited_at=visit.visited_at,
-        visit_no_at_venue=visit.visit_no_at_venue,
+        visit_number_here=visit.visit_no_at_venue,
         status=visit.status,
         points=points,
     )

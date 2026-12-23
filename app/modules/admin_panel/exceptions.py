@@ -6,6 +6,16 @@ class AdminVenueNotFoundException(NotFoundException):
     message = "Venue not found."
 
 
+class AdminMapsLinkUnreadableException(UnprocessableException):
+    error_code = "admin.maps_link_unreadable"
+    message = "We couldn't find an exact pin in this link. Enter the latitude and longitude."
+
+
+class AdminVenueAreaInvalidException(UnprocessableException):
+    error_code = "admin.venue_area_invalid"
+    message = "This area is not in the venue's city."
+
+
 class AdminNotchNotFoundException(NotFoundException):
     error_code = "admin.notch_not_found"
     message = "Notch not found."

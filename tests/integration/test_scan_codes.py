@@ -101,11 +101,11 @@ async def test_counter_phone_gets_the_qr_settings(
     assert response.status_code == 200, response.text
     data = response.json()["data"]
     assert data["venue"]["scan_code"] == venue.scan_code
-    scan = data["scan"]
+    scan = data["whatsapp_qr"]
     assert scan["whatsapp_number"] == "15556755530"
     assert scan["message"] == "Hey Notchs!, get me notched."
-    assert scan["text_example"] == f"Hey Notchs!, get me notched. {venue.scan_code}-482913"
-    link = scan["link_template"].replace("{code}", "123456")
+    assert scan["example_message"] == f"Hey Notchs!, get me notched. {venue.scan_code}-482913"
+    link = scan["whatsapp_link_template"].replace("{code}", "123456")
     assert parse_qs(urlsplit(link).query)["text"][0] == (
         f"Hey Notchs!, get me notched. {venue.scan_code}-123456"
     )
@@ -122,4 +122,4 @@ async def test_no_qr_until_the_number_is_set(
     response = await display_config(api, cookie(paired, "nx_device"))
 
     assert response.status_code == 200
-    assert response.json()["data"]["scan"] is None
+    assert response.json()["data"]["whatsapp_qr"] is None

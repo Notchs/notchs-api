@@ -80,7 +80,7 @@ async def test_account_moves_to_the_new_number(
     assert await users_with(db, new) == 1  # no second account was made for the new number
     assert meta.texts()[-1] == PHONE_CHANGE_REPLIES[PhoneChangeOutcome.CHANGED]
     me = (await api.get("/me", cookies=cookies)).json()["data"]  # still logged in
-    assert me["totals"]["notches"] == 1
+    assert me["totals"]["total_notchs"] == 1
 
 
 async def test_a_code_works_once(

@@ -307,9 +307,9 @@ async def test_private_customers_keep_their_place_without_a_name(
 
     assert response.status_code == 200, response.text
     data = response.json()["data"]
-    assert data["total_ranked"] == 2
+    assert data["total_people_ranked"] == 2
     assert data["period"] == "month"
-    assert data["rows"] == [
+    assert data["leaders"] == [
         {"rank": 1, "points": 30, "name": None, "handle": None},
         {"rank": 2, "points": 20, "name": "Riya Mehta", "handle": public.handle},
     ]
@@ -346,10 +346,10 @@ async def test_all_time_period_and_limit(api: AsyncClient, db, redis) -> None:
     response = await api.get("/leaderboards", params=params)
 
     data = response.json()["data"]
-    assert [row["points"] for row in data["rows"]] == [30, 20]
-    assert data["total_ranked"] == 3
+    assert [row["points"] for row in data["leaders"]] == [30, 20]
+    assert data["total_people_ranked"] == 3
     month = await api.get("/leaderboards", params={"city_id": str(city.id)})
-    assert month.json()["data"]["rows"] == []
+    assert month.json()["data"]["leaders"] == []
 
 
 async def test_an_empty_board_is_really_empty(api: AsyncClient, db) -> None:
@@ -358,8 +358,8 @@ async def test_an_empty_board_is_really_empty(api: AsyncClient, db) -> None:
 
     response = await api.get("/leaderboards", params={"city_id": str(city.id)})
 
-    assert response.json()["data"]["rows"] == []
-    assert response.json()["data"]["total_ranked"] == 0
+    assert response.json()["data"]["leaders"] == []
+    assert response.json()["data"]["total_people_ranked"] == 0
 
 
 async def test_cities_not_live_have_no_board(api: AsyncClient, db) -> None:
@@ -414,7 +414,8 @@ async def test_my_standing_before_any_visit(api: AsyncClient, db, redis) -> None
         "is_public": False,
         "month": None,
         "all_time": None,
-        "rank_points_percent": 100,
+        "points_counted_percent": 100,
+        "rank_points_percent": 100,  # the old name
         "rank_drops_on": None,
     }
 

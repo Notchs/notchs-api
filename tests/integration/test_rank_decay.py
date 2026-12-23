@@ -76,5 +76,5 @@ async def test_my_standing_says_when_it_drops(api: AsyncClient, db, redis) -> No
 
     data = (await api.get("/leaderboards/me", cookies=cookies)).json()["data"]
 
-    assert data["rank_points_percent"] == 90
+    assert data["points_counted_percent"] == 90
     assert data["rank_drops_on"] == (ist_date(last) + timedelta(days=23)).isoformat()

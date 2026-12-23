@@ -31,6 +31,7 @@ from app.modules.venues.models import (
     VenueMember,
     VenueStatus,
 )
+from tests.integration.test_scan_pipeline import make_secret_unreadable
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -125,7 +126,7 @@ async def test_pair_end_to_end(api: AsyncClient, db: AsyncSession, owner) -> Non
 
     paired = await pair(api, token)
 
-    assert before["paired"] is False and before["label"] == "Counter 1"
+    assert before["paired"] is False and before["counter_name"] == "Counter 1"
     assert paired.status_code == 200, paired.text
     header = cookie_header(paired, "nx_device").lower()
     assert f"path={settings.API_V1_PREFIX}/display" in header and "httponly" in header
@@ -133,8 +134,9 @@ async def test_pair_end_to_end(api: AsyncClient, db: AsyncSession, owner) -> Non
     assert paired.headers["cache-control"] == "no-store"
     data = paired.json()["data"]
     assert data["venue"]["venue_code"] == owner["venue_code"]
-    assert data["totp"]["interval_s"] == 30 and data["totp"]["digits"] == 6
-    secret = data["totp"]["secret"]
+    assert data["code_settings"]["code_changes_every_seconds"] == 30
+    assert data["code_settings"]["digits"] == 6
+    secret = data["code_settings"]["secret"]
     assert re.fullmatch(r"[A-Z2-7]{32}", secret)
     assert re.fullmatch(r"\d{6}", totp(secret, time.time()))  # a usable RFC 6238 secret
 
@@ -152,7 +154,9 @@ async def test_pair_end_to_end(api: AsyncClient, db: AsyncSession, owner) -> Non
 
 
 async def test_secret_is_stored_encrypted(api: AsyncClient, db: AsyncSession, owner) -> None:
-    secret = (await pair(api, await pairing_token(api, owner))).json()["data"]["totp"]["secret"]
+    secret = (await pair(api, await pairing_token(api, owner))).json()["data"]["code_settings"][
+        "secret"
+    ]
 
     stored = await db.scalar(
         select(CounterDevice).where(CounterDevice.venue_id == owner["venue_id"])
@@ -172,6 +176,30 @@ async def test_display_config_needs_the_device_cookie(api: AsyncClient, owner) -
     assert ok.status_code == 200 and ok.headers["cache-control"] == "no-store"
     assert missing.status_code == made_up.status_code == 401
     assert missing.json()["error"]["code"] == "devices.not_paired"
+
+
+async def test_unreadable_secret_asks_to_pair_again(
+    api: AsyncClient, db: AsyncSession, owner, caplog
+) -> None:
+    paired = await pair(api, await pairing_token(api, owner))
+    data = paired.json()["data"]
+    device = cookie(paired, "nx_device")
+    venue = await db.get(Venue, owner["venue_id"])
+    await make_secret_unreadable(db, venue, data["code_settings"]["secret"])
+    await db.commit()
+
+    broken = await display_config(api, device)
+
+    assert broken.status_code == 401, broken.text
+    error = broken.json()["error"]
+    assert error["code"] == "devices.pair_again"
+    assert "paired again" in error["message"] and error["details"] is None
+    assert data["counter_id"] in caplog.text and owner["venue_code"] in caplog.text
+    assert data["code_settings"]["secret"] not in caplog.text and device not in caplog.text
+
+    again = await pair(api, await pairing_token(api, owner))
+    assert again.json()["data"]["counter_id"] == data["counter_id"]
+    assert (await display_config(api, cookie(again, "nx_device"))).status_code == 200
 
 
 async def test_device_cookie_is_not_a_dashboard_login(api: AsyncClient, owner) -> None:
@@ -211,7 +239,10 @@ async def test_repairing_replaces_the_phone_and_the_secret(
     new = await pair(api, await pairing_token(api, owner))
 
     assert old.json()["data"]["counter_id"] == new.json()["data"]["counter_id"]  # same counter
-    assert old.json()["data"]["totp"]["secret"] != new.json()["data"]["totp"]["secret"]
+    assert (
+        old.json()["data"]["code_settings"]["secret"]
+        != new.json()["data"]["code_settings"]["secret"]
+    )
     assert (await display_config(api, cookie(old, "nx_device"))).status_code == 401
     assert (await display_config(api, cookie(new, "nx_device"))).status_code == 200
     rows = await db.scalars(
@@ -256,13 +287,15 @@ async def test_rename(api: AsyncClient, owner) -> None:
     device = cookie(await pair(api, await pairing_token(api, owner)), "nx_device")
 
     renamed = await api.patch(
-        "/venue/counter", json={"label": "Front desk"}, cookies=owner["cookies"]
+        "/venue/counter", json={"counter_name": "Front desk"}, cookies=owner["cookies"]
     )
     api.cookies.clear()
 
-    assert renamed.json()["data"]["label"] == "Front desk"
-    assert (await display_config(api, device)).json()["data"]["label"] == "Front desk"
-    too_long = await api.patch("/venue/counter", json={"label": "x" * 41}, cookies=owner["cookies"])
+    assert renamed.json()["data"]["counter_name"] == "Front desk"
+    assert (await display_config(api, device)).json()["data"]["counter_name"] == "Front desk"
+    too_long = await api.patch(
+        "/venue/counter", json={"counter_name": "x" * 41}, cookies=owner["cookies"]
+    )
     assert too_long.status_code == 422
 
 

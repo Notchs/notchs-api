@@ -26,15 +26,15 @@ from app.modules.venue_insights.schemas import (
     CounterSnapshot,
     DayCount,
     FirstDays,
-    Funnel,
     Guest,
     GuestsOut,
     GuestsSummary,
+    GuestType,
     OverviewOut,
     Range,
     ScanRecord,
     ScansOut,
-    Segment,
+    ScanTotals,
     Stage,
 )
 from app.modules.venues.counters import ONLINE_WITHIN
@@ -83,12 +83,12 @@ def _months_back(today: date, count: int) -> list[str]:
     return labels[::-1]
 
 
-def segment_of(total: int, last_visit_at: datetime, now: datetime) -> Segment:
+def guest_type_of(total: int, last_visit_at: datetime, now: datetime) -> GuestType:
     if total >= 2 and now - last_visit_at > AT_RISK_AFTER:
-        return Segment.AT_RISK
+        return GuestType.AT_RISK
     if total >= REGULAR_FROM:
-        return Segment.REGULAR
-    return Segment.RETURNING if total >= 2 else Segment.NEW
+        return GuestType.REGULAR
+    return GuestType.RETURNING if total >= 2 else GuestType.NEW
 
 
 class InsightsService:
@@ -107,8 +107,8 @@ class InsightsService:
         previous = [r for r in rows if ist_date(r.visited_at) < start]
 
         activity = Activity(
-            days=_per_day(current, start, range_.days),
-            previous_days=_per_day(previous, previous_start, range_.days),
+            daily_visits=_per_day(current, start, range_.days),
+            previous_daily_visits=_per_day(previous, previous_start, range_.days),
             visits=len(current),
             visits_previous=len(previous),
             new_guests=sum(r.visit_no_at_venue == 1 for r in current),
@@ -125,7 +125,7 @@ class InsightsService:
         numbers = await self.repository.guest_numbers(venue_id)
         recent = await self.repository.scans(venue_id, _midnight(start), limit=RECENT_SCANS)
         return OverviewOut(
-            as_of=now,
+            calculated_at=now,
             range=range_,
             stage=Stage.LIVE if verified >= FIRST_DAYS_TARGET else Stage.FIRST_DAYS,
             activity=activity,
@@ -135,7 +135,7 @@ class InsightsService:
                 last_seen_at=last_seen,
                 last_verified_visit_at=await self.repository.last_visit_at(venue_id),
             ),
-            first_days=FirstDays(verified_visits=verified, target=FIRST_DAYS_TARGET),
+            first_days=FirstDays(verified_visits=verified, visits_target=FIRST_DAYS_TARGET),
             recent_scans=[_scan_record(row, numbers) for row in recent],
         )
 
@@ -149,8 +149,8 @@ class InsightsService:
         numbers = await self.repository.guest_numbers(venue_id)
         return ScansOut(
             range=range_,
-            funnel=Funnel(
-                attempts=len(rows),
+            scan_totals=ScanTotals(
+                total_scans=len(rows),
                 verified=len(rows) - sum(refused.values()),
                 refused=dict(refused),
             ),
@@ -174,12 +174,12 @@ class InsightsService:
                 (
                     user_id,
                     Guest(
-                        guest_no=numbers[user_id],
-                        segment=segment_of(len(times), times[-1], now),
+                        guest_number=numbers[user_id],
+                        guest_type=guest_type_of(len(times), times[-1], now),
                         total_visits=len(times),
                         first_visit_at=times[0],
                         last_visit_at=times[-1],
-                        average_gap_days=(
+                        average_days_between_visits=(
                             round(span_days / (len(times) - 1), 1) if len(times) > 1 else None
                         ),
                         days_to_second_visit=(
@@ -199,15 +199,15 @@ class InsightsService:
         for user_id, guest in shown:
             guest.instagram_handle = instagram.get(user_id)
 
-        segments = Counter(guest.segment for _, guest in guests)
+        types = Counter(guest.guest_type for _, guest in guests)
         return GuestsOut(
-            as_of=now,
+            calculated_at=now,
             summary=GuestsSummary(
                 guests=len(guests),
-                new=segments[Segment.NEW],
-                returning=segments[Segment.RETURNING],
-                regulars=segments[Segment.REGULAR],
-                at_risk=segments[Segment.AT_RISK],
+                new=types[GuestType.NEW],
+                returning=types[GuestType.RETURNING],
+                regulars=types[GuestType.REGULAR],
+                not_seen_lately=types[GuestType.AT_RISK],
             ),
             month_labels=months,
             guests=[guest for _, guest in shown],
@@ -217,9 +217,9 @@ class InsightsService:
 def _scan_record(row: Row[Any], numbers: dict[uuid.UUID, int]) -> ScanRecord:
     return ScanRecord(
         received_at=row.created_at,
-        outcome=ScanStatus.VERIFIED if row.status == ScanStatus.VERIFIED else row.reject_reason,
-        notch_no=row.notch_no,
-        guest_no=numbers.get(row.user_id),
+        scan_result=ScanStatus.VERIFIED if row.status == ScanStatus.VERIFIED else row.reject_reason,
+        notch_number=row.notch_no,
+        guest_number=numbers.get(row.user_id),
         code=row.code_submitted,
         counter_name=row.counter_name,
     )
