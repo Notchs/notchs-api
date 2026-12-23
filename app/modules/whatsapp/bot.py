@@ -38,6 +38,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.whatsapp import WhatsAppClient
@@ -54,6 +55,7 @@ from app.modules.consents.models import ConsentChannel, ConsentPurpose
 from app.modules.consents.service import record_user_consent
 from app.modules.leaderboards.service import LeaderboardService, Period
 from app.modules.locations.models import City
+from app.modules.rewards.customer import newly_ready_reward
 from app.modules.scans import replies
 from app.modules.scans.niches import niche_of
 from app.modules.scans.parser import NoCode, Scan, parse
@@ -365,8 +367,15 @@ class WhatsAppBot:
         agreed = user.consent_at is not None
         link = await self._link_if_possible(session, user) if agreed else None
         rank_line = await self._add_to_leaderboard(session, user, result, venue)
+        reward = await self._reward_ready(session, user, venue) if agreed else None
         text = replies.stamp_text(
-            venue.name, result.visit.notch_no, result.points_earned, link, rank_line, agreed=agreed
+            venue.name,
+            result.visit.notch_no,
+            result.points_earned,
+            link,
+            rank_line,
+            agreed=agreed,
+            reward_name=reward,
         )
         image = settings.WHATSAPP_STAMP_IMAGE_URL
         if image:
@@ -387,6 +396,18 @@ class WhatsAppBot:
                 try_rows(result.visit.id, items),
                 user_id=user.id,
             )
+
+    async def _reward_ready(self, session: AsyncSession, user: User, venue: Venue) -> str | None:
+        """A reward at this place that this Notch just made ready. Part of this free reply only;
+        the visit is saved already, so a failure here only costs the line."""
+        try:
+            # Read-only, in a savepoint: an error can't spoil the session the reply still uses.
+            async with session.begin_nested():
+                reward = await newly_ready_reward(session, user.id, venue)
+        except SQLAlchemyError:
+            logger.exception("Reward line skipped for venue %s", venue.venue_code)
+            return None
+        return reward.name if reward else None
 
     async def _add_to_leaderboard(
         self, session: AsyncSession, user: User, result: ScanResult, venue: Venue

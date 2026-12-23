@@ -26,17 +26,28 @@ def stamp_text(
     rank_line: str | None = None,
     *,
     agreed: bool = True,
+    reward_name: str | None = None,
 ) -> str:
     """The link, when there is one, stays on the last line. Customers who have not agreed get
-    the consent question next, so they are not sent off to ask for a link."""
+    the consent question next, so they are not sent off to ask for a link. `reward_name`: a
+    reward at this place that this Notch just made ready (rewards/customer.py)."""
     stamp = f"Stamp added at {venue_name}! Notch #{notch_no:04d}. +{points} points."
     if rank_line:
         stamp = f"{stamp}\n{rank_line}"
     if not agreed:
         return stamp
+    if reward_name:
+        stamp = f"{stamp}\n\n{reward_ready_text(reward_name)}"
     if link is None:
         return f"{stamp}\n\nSend LOGIN to see your rank in your city."
     return f"{stamp}\n\nNow you can see your rank in your city. {_LINK_LINE.format(link=link)}"
+
+
+def reward_ready_text(reward_name: str) -> str:
+    return (
+        f"{reward_name} is ready for you here. At the counter, tap Claim in your Notchs profile "
+        "and show the code."
+    )
 
 
 def tried_text(tag_name: str) -> str:

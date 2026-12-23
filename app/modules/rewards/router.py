@@ -1,6 +1,7 @@
 """`/venue/rewards`: the logged-in venue's own rewards (`nx_venue_*` cookies).
 `/venue/redemptions`: the counter checks a customer's code, then gives or rejects the reward.
-`/me/rewards/{code}/claim` and `/me/redemptions/{code}`: a customer claims a reward and follows it.
+`/me/rewards`, `/me/rewards/history`, `/me/rewards/{code}/claim` and `/me/redemptions/{code}`: a
+customer's points and rewards at each place, claiming one, and what happened to their claims.
 `/admin/rewards`: the Notchs team reviews them; reviewers may approve and turn down, only the
 role `admin` switches rewards on for a venue."""
 
@@ -18,6 +19,7 @@ from app.modules.auth.dependencies import (
     CurrentUser,
     CurrentVenueMember,
 )
+from app.modules.rewards.customer import CustomerRewardsService
 from app.modules.rewards.models import RewardStatus
 from app.modules.rewards.redemptions import RedemptionService
 from app.modules.rewards.schemas import (
@@ -27,8 +29,10 @@ from app.modules.rewards.schemas import (
     CodeCheckIn,
     CodeCheckOut,
     MyRedemptionOut,
+    MyRewardsOut,
     RedemptionOut,
     RejectIn,
+    RewardHistoryOut,
     RewardIn,
     RewardOut,
     RewardSwitchIn,
@@ -62,6 +66,13 @@ def get_redemption_service(session: DBSession, redis: RedisClient) -> Redemption
 
 
 RedemptionServiceDep = Annotated[RedemptionService, Depends(get_redemption_service)]
+
+
+def get_customer_rewards_service(session: DBSession) -> CustomerRewardsService:
+    return CustomerRewardsService(session)
+
+
+CustomerRewardsDep = Annotated[CustomerRewardsService, Depends(get_customer_rewards_service)]
 
 
 # --- venues -----------------------------------------------------------------------------------
@@ -198,6 +209,28 @@ async def reject_reward(
 
 
 # --- customers --------------------------------------------------------------------------------
+
+
+@customer_router.get(
+    "/rewards",
+    response_model=CustomResponse[MyRewardsOut],
+    summary="My points and rewards at each place I've been notched (ready ones first)",
+)
+async def my_rewards(
+    user: CurrentUser, service: CustomerRewardsDep
+) -> CustomResponse[MyRewardsOut]:
+    return CustomResponse(message="OK", data=await service.places(user))
+
+
+@customer_router.get(
+    "/rewards/history",
+    response_model=CustomResponse[PaginatedResponse[RewardHistoryOut]],
+    summary="My finished claims, newest first: given, or points back with the reason",
+)
+async def my_rewards_history(
+    user: CurrentUser, service: CustomerRewardsDep, pagination: Pagination
+) -> CustomResponse[PaginatedResponse[RewardHistoryOut]]:
+    return CustomResponse(message="OK", data=await service.history(user, pagination))
 
 
 @customer_router.post(

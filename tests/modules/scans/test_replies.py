@@ -31,6 +31,21 @@ def test_stamp_before_agreeing_does_not_mention_login() -> None:
     assert text == "Stamp added at Kahwa House! Notch #0001. +12 points.\nYou're #1 in Ahmedabad."
 
 
+def test_a_reward_ready_line_sits_above_the_link() -> None:
+    link = "https://notchs.example/l?token=abc"
+    text = replies.stamp_text("Kahwa House", 5, 10, link, reward_name="Free Cold Coffee")
+
+    assert "Free Cold Coffee is ready for you here." in text
+    assert text.index("is ready for you here") < text.index("rank in your city")
+    assert text.rsplit("\n", 1)[1] == link
+
+
+def test_no_reward_line_before_agreeing() -> None:
+    text = replies.stamp_text("Kahwa House", 5, 10, None, agreed=False, reward_name="Free Chai")
+
+    assert text == "Stamp added at Kahwa House! Notch #0005. +10 points."
+
+
 def test_no_code_never_promises_a_stamp() -> None:
     assert "Stamp added" not in replies.no_code_text(None)
     assert replies.no_code_text("https://x.example/l").endswith("\nhttps://x.example/l")
