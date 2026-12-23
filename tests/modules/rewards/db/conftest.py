@@ -4,3 +4,4 @@ schema, a rolled-back session, an in-memory Redis, the HTTP client). Opt in with
 from tests.integration.conftest import *  # noqa: F403
 from tests.integration.test_admin import admin_cookies  # noqa: F401
 from tests.integration.test_counter import owner  # noqa: F401
+from tests.integration.test_scan_bot import bot_under_test, meta  # noqa: F401

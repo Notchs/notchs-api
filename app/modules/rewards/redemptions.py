@@ -52,6 +52,7 @@ from app.modules.rewards.models import (
     Redemption,
     RedemptionRejectReason,
     RedemptionStatus,
+    Reward,
     RewardStatus,
 )
 from app.modules.rewards.repository import RewardRepository
@@ -63,7 +64,7 @@ from app.modules.rewards.schemas import (
 )
 from app.modules.users.models import User
 from app.modules.venue_insights.repository import InsightsRepository
-from app.modules.venues.models import VenueMember, VenueStatus
+from app.modules.venues.models import Venue, VenueMember, VenueStatus
 
 logger = get_logger(__name__)
 
@@ -112,6 +113,26 @@ def redemption_out(
     )
 
 
+def my_redemption_out(
+    redemption: Redemption, reward: Reward, venue: Venue, now: datetime
+) -> MyRedemptionOut:
+    status, closed_at = status_now(redemption, now)
+    return MyRedemptionOut(
+        redemption_code=redemption.redemption_code,
+        code=redemption.code,
+        reward_code=reward.reward_code,
+        reward_name=reward.name,
+        venue_code=venue.venue_code,
+        venue_name=venue.name,
+        points=redemption.points,
+        status=status,
+        claimed_at=redemption.created_at,
+        expires_at=redemption.expires_at,
+        reject_reason=redemption.reject_reason,
+        closed_at=closed_at,
+    )
+
+
 def new_code() -> str:
     return f"{secrets.randbelow(10**CODE_LENGTH):0{CODE_LENGTH}d}"
 
@@ -144,7 +165,7 @@ class RedemptionService:
             if waiting.reward_id != reward.id:
                 raise CodeWaitingException()
             # Their code still works, even if the reward was paused since.
-            return self._mine(waiting, reward, venue, now), False
+            return my_redemption_out(waiting, reward, venue, now), False
 
         if (
             not venue.rewards_enabled
@@ -215,7 +236,7 @@ class RedemptionService:
             venue.venue_code,
             redemption.redemption_code,
         )
-        return self._mine(redemption, reward, venue, now), True
+        return my_redemption_out(redemption, reward, venue, now), True
 
     async def mine(
         self, user: User, redemption_code: str, now: datetime | None = None
@@ -224,25 +245,7 @@ class RedemptionService:
         row = await self.repository.redemption_of_user(user.id, redemption_code)
         if row is None:
             raise RedemptionNotFoundException()
-        return self._mine(row[0], row[1], row[2], now or datetime.now(UTC))
-
-    @staticmethod
-    def _mine(redemption, reward, venue, now: datetime) -> MyRedemptionOut:
-        status, closed_at = status_now(redemption, now)
-        return MyRedemptionOut(
-            redemption_code=redemption.redemption_code,
-            code=redemption.code,
-            reward_code=reward.reward_code,
-            reward_name=reward.name,
-            venue_code=venue.venue_code,
-            venue_name=venue.name,
-            points=redemption.points,
-            status=status,
-            claimed_at=redemption.created_at,
-            expires_at=redemption.expires_at,
-            reject_reason=redemption.reject_reason,
-            closed_at=closed_at,
-        )
+        return my_redemption_out(row[0], row[1], row[2], now or datetime.now(UTC))
 
     # --- the counter --------------------------------------------------------------------
 

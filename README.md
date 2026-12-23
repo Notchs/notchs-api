@@ -291,7 +291,7 @@ Venue app endpoints (all under `/api/v1`):
 | `POST /venue/auth/login` | `{email, password}` | Sets the cookies. Same error for any wrong combination; 5 failures lock it for 15 minutes. |
 | `POST /venue/auth/set-password` | `{token, password}` | The page behind the emailed link (`/set-password?token=...`), for the first password and for resets. Logs in. |
 | `POST /venue/auth/forgot-password` | `{email, turnstile_token}` | Always `202` with the same message. |
-| `GET /venue/me` | – | The logged-in member and their venue. Call it when the dashboard loads. |
+| `GET /venue/me` | – | The logged-in member and their venue, and `waiting_codes` (reward codes waiting at the counter now, for the "1 code waiting" badge). Call it when the dashboard loads. |
 | `POST /venue/auth/change-password` | `{current_password, new_password}` | Logged in. Sets new cookies: this device stays logged in, other devices are logged out. |
 | `POST /venue/me/email/send-code` | `{new_email, current_password}` | Logged in. Emails a 6-digit code to the new address. Always `202`. |
 | `POST /venue/me/email/verify` | `{code}` | Logged in. Switches the login email; the old address gets a notice. |
@@ -693,8 +693,16 @@ Rules (team decisions, 21 Dec 2026):
   a guest number (as in venue insights), the visit number there, "customer since" and the balance
   before and after, fixed when it was claimed.
 - Every venue and team change is written to `audit_logs` (`app/modules/audit/service.py`).
-- WhatsApp: only the free reply to a customer's own scan may say a reward is ready. Results of a
-  claim show on the passport page, never in a message we start.
+- WhatsApp: only the free reply to a customer's own scan may say a reward is ready: when that
+  Notch takes their points there past a reward that is on, at a place that is live with rewards
+  on, the reply names it once (not again at later visits), above the login link. Customers who
+  haven't agreed yet don't get the line. Results of a claim show on the passport page, never in a
+  message we start.
+- **The customer's page** (`GET /me/rewards`) lists every place where they have a counted Notch,
+  with their points there. Places with a ready reward come first, then most points. A place that
+  is paused or closed shows `on_notchs: false`: the points are safe but nothing can be claimed.
+  While rewards are off at a place its rewards aren't listed. `can_claim` also needs a Notch there
+  today.
 
 | Endpoint | Who | Notes |
 |---|---|---|
@@ -708,6 +716,8 @@ Rules (team decisions, 21 Dec 2026):
 | `POST /venue/redemptions/{redemption_code}/give` | Venue owner | `409 rewards.code_expired` or `409 rewards.code_closed` (already rejected) |
 | `POST /venue/redemptions/{redemption_code}/reject` | Venue owner | `{reason}`. `409` as for give |
 | `POST /me/rewards/{reward_code}/claim` | Logged-in customer | `201` with the code and `expires_at`, or `200` with the code already waiting for that reward. `409`: `rewards.paused`, `rewards.place_unavailable`, `rewards.notch_today_needed`, `rewards.not_enough_points`, `rewards.daily_limit_reached`, `rewards.code_waiting` (another reward's code is waiting there). `404` for a reward that isn't approved |
+| `GET /me/rewards` | Logged-in customer | `{points_per_visit, ready_count, places}`. Each place: `venue_code`, `venue_name`, `area_name`, `category`, `visits`, `points` (never below 0), `on_notchs`, `rewards_enabled`, `notched_today`, `rewards` (cheapest first: `reward_code`, `name`, `points_needed`, `is_paused`, `is_ready`, `visits_to_go`, `can_claim`), `ready_reward` (the best one ready), `next_reward` (the cheapest one not covered yet) and `waiting` (a code still working, as for the claim) |
+| `GET /me/rewards/history?page=&size=` | Logged-in customer | Their finished claims, newest first, paginated: the claim's fields plus `result` (`given`, or `returned` when rejected, expired or cancelled and the points came back) |
 | `GET /me/redemptions/{redemption_code}` | Logged-in customer | Their own claim: `waiting`, `given`, `rejected` (with `reject_reason`), `expired` or `cancelled`. The passport checks it for the result |
 | `GET /admin/rewards?status=pending` | Admin or reviewer | Paginated, with the venue's code and name. Pending oldest first; `live` and `rejected` most recently reviewed first |
 | `POST /admin/rewards/{reward_code}/approve` | Admin or reviewer | `409 rewards.not_pending` once reviewed |

@@ -111,3 +111,5 @@ class VenueMeOut(BaseSchema):
     role: str
     venue: VenueSummaryOut
     session: SessionOut | None = None
+    # Reward codes waiting at the counter now (the "1 code waiting" badge). Only on GET /me.
+    waiting_codes: int | None = None

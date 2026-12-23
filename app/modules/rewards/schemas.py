@@ -223,3 +223,56 @@ class MyRedemptionOut(BaseSchema):
     expires_at: datetime
     reject_reason: RedemptionRejectReason | None
     closed_at: datetime | None
+
+
+# --- the customer's rewards page --------------------------------------------------------------
+
+
+class PlaceRewardOut(BaseSchema):
+    reward_code: PublicCode
+    name: str
+    points_needed: int
+    # The place switched it off for now.
+    is_paused: bool
+    # Their points here cover it and it isn't paused.
+    is_ready: bool
+    # Counted Notchs still needed here: 0 when ready.
+    visits_to_go: int
+    # Ready, and claimable right now: the place is live with rewards on and they have a Notch
+    # here today. Claim at the counter.
+    can_claim: bool
+
+
+class MyPlaceOut(BaseSchema):
+    venue_code: PublicCode
+    venue_name: str
+    area_name: str | None
+    category: str
+    # Their counted Notchs here.
+    visits: int
+    # Points they can spend here: never below zero.
+    points: int
+    # False while the place is paused or has closed: the points stay safe.
+    on_notchs: bool
+    rewards_enabled: bool
+    notched_today: bool
+    # Approved rewards here, cheapest first (empty while rewards are off here).
+    rewards: list[PlaceRewardOut]
+    # The best reward they can have now, and the next one their points don't cover yet.
+    ready_reward: PlaceRewardOut | None
+    next_reward: PlaceRewardOut | None
+    # A code they claimed here that still works.
+    waiting: MyRedemptionOut | None
+
+
+class MyRewardsOut(BaseSchema):
+    points_per_visit: int = POINTS_PER_VISIT
+    # Places with a reward ready for them (on Notchs, rewards on).
+    ready_count: int
+    # Ready ones first, then most points.
+    places: list[MyPlaceOut]
+
+
+class RewardHistoryOut(MyRedemptionOut):
+    # given: the points were spent. returned: rejected, expired or cancelled, points back.
+    result: Literal["given", "returned"]

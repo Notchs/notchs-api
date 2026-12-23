@@ -26,6 +26,7 @@ from app.modules.auth.schemas import (
 )
 from app.modules.auth.sessions import IssuedSession
 from app.modules.auth.venue_auth import LoggedIn, VenueAuthService
+from app.modules.rewards.customer import waiting_count
 from app.modules.venues.models import Venue, VenueMember
 
 router = APIRouter(prefix="/venue", tags=["Venue auth"])
@@ -119,8 +120,12 @@ async def forgot_password(
 
 
 @router.get("/me", response_model=CustomResponse[VenueMeOut], summary="The logged-in venue member")
-async def me(member: CurrentVenueMember, auth: VenueAuthServiceDep) -> CustomResponse[VenueMeOut]:
-    return CustomResponse(message="OK", data=_me(member, await auth.venue_of(member)))
+async def me(
+    member: CurrentVenueMember, auth: VenueAuthServiceDep, session: DBSession
+) -> CustomResponse[VenueMeOut]:
+    data = _me(member, await auth.venue_of(member))
+    data.waiting_codes = await waiting_count(session, member.venue_id)
+    return CustomResponse(message="OK", data=data)
 
 
 @router.post(
