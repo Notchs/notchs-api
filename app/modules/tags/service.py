@@ -23,6 +23,7 @@ from app.modules.tags.models import MAX_NAME_LENGTH, Tag, TagKind
 from app.modules.tags.repository import TagRepository
 from app.modules.tags.schemas import TagCreate, TagUpdate
 from app.modules.users.models import User
+from app.modules.venues.models import Venue
 from app.modules.venues.slug import slugify
 
 ANSWER_WINDOW = timedelta(hours=24)
@@ -122,21 +123,55 @@ class TagService:
 
     # --- venues -----------------------------------------------------------------------
 
-    async def set_venue_tags(self, venue_id: uuid.UUID, tag_ids: list[uuid.UUID]) -> Sequence[Tag]:
+    async def set_venue_tags(
+        self, venue_id: uuid.UUID, tag_ids: list[uuid.UUID], who: Actor
+    ) -> Sequence[Tag]:
         await self.repository.lock_venue(venue_id)
         tags = await self.repository.by_ids(tag_ids)
         if len(tags) != len(tag_ids) or any(tag.kind == TagKind.ITEM for tag in tags):
             raise TagSelectionInvalidException()
+        before = await self.repository.venue_tags(venue_id)
         await self.repository.replace_venue_tags(venue_id, tag_ids)
-        return await self.repository.venue_tags(venue_id)
+        after = await self.repository.venue_tags(venue_id)
+        await self._record_list(who, venue_id, "venue.tags_updated", before, after)
+        return after
 
-    async def set_venue_items(self, venue_id: uuid.UUID, tag_ids: list[uuid.UUID]) -> Sequence[Tag]:
+    async def set_venue_items(
+        self, venue_id: uuid.UUID, tag_ids: list[uuid.UUID], who: Actor
+    ) -> Sequence[Tag]:
         await self.repository.lock_venue(venue_id)
         tags = await self.repository.by_ids(tag_ids)
         if len(tags) != len(tag_ids) or any(tag.kind != TagKind.ITEM for tag in tags):
             raise TagSelectionInvalidException()
+        before = await self.repository.venue_items(venue_id)
         await self.repository.replace_venue_items(venue_id, tag_ids)
-        return await self.repository.venue_items(venue_id)
+        after = await self.repository.venue_items(venue_id)
+        await self._record_list(who, venue_id, "venue.items_updated", before, after)
+        return after
+
+    async def _record_list(
+        self,
+        who: Actor,
+        venue_id: uuid.UUID,
+        action: str,
+        before: Sequence[Tag],
+        after: Sequence[Tag],
+    ) -> None:
+        """A venue's tags or menu, by name and in order; nothing when they didn't change."""
+        old, new = [tag.name for tag in before], [tag.name for tag in after]
+        if old == new:
+            return
+        venue = await self.session.get(Venue, venue_id)
+        assert venue is not None  # locked above
+        await record(
+            self.session,
+            who,
+            action,
+            "venues",
+            venue.venue_code,
+            before={"tags": old},
+            after={"tags": new},
+        )
 
     # --- customers --------------------------------------------------------------------
 

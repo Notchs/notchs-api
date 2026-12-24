@@ -11,10 +11,14 @@ One counter per venue for now (a partial unique index enforces it). The flow:
     phone: POST /display/heartbeat            -> "I'm on", shown to the owner
 
 The device cookie only works on /display/*, never on the dashboard.
+
+Every step is in the audit log, as `counter_devices`, `<venue code>/counter` (so a venue's page
+in the log finds it). Pairing is done by the phone itself (actor `device`).
 """
 
 import base64
 import secrets
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -26,6 +30,8 @@ from app.common import crypto
 from app.core import rate_limit
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor, record
 from app.modules.auth.enums import SubjectType, TokenType
 from app.modules.auth.exceptions import TokenInvalidException
 from app.modules.auth.one_time_tokens import OneTimeTokenService
@@ -107,7 +113,7 @@ class CounterService:
             raise CounterNotFoundException()
         return counter
 
-    async def pairing_link(self, member: VenueMember, *, ip: str | None) -> PairingLinkOut:
+    async def pairing_link(self, member: VenueMember, *, who: Actor) -> PairingLinkOut:
         """A link for the counter phone. Creates the venue's counter the first time; after that
         the same counter is re-paired (the old phone keeps working until the new one pairs)."""
         if not await rate_limit.hit(
@@ -117,7 +123,8 @@ class CounterService:
             window_seconds=3600,
         ):
             raise CounterRateLimitedException()
-        if await self._active(member.venue_id) is None:
+        new_counter = await self._active(member.venue_id) is None
+        if new_counter:
             self.session.add(
                 CounterDevice(
                     venue_id=member.venue_id, totp_secret_enc=crypto.encrypt(new_totp_secret())
@@ -125,20 +132,32 @@ class CounterService:
             )
             await self.session.flush()
         subject = Subject(SubjectType.VENUE_MEMBER, member.id, venue_id=member.venue_id)
-        raw = await self.tokens.issue(subject, TokenType.DEVICE_PAIRING, ip=ip)
+        raw = await self.tokens.issue(subject, TokenType.DEVICE_PAIRING, ip=who.ip)
+        await self._record(
+            who, member.venue_id, "counter.pairing_link_created", after={"new_counter": new_counter}
+        )
         return PairingLinkOut(
             url=pairing_url(raw),
             expires_at=datetime.now(UTC) + lifetime(TokenType.DEVICE_PAIRING),
         )
 
-    async def rename(self, member: VenueMember, label: str) -> CounterDevice:
+    async def rename(self, member: VenueMember, label: str, *, who: Actor) -> CounterDevice:
         counter = await self.get(member)
+        before = counter.label
         counter.label = label
         await self.session.flush()
         await self.session.refresh(counter)
+        if counter.label != before:
+            await self._record(
+                who,
+                member.venue_id,
+                "counter.renamed",
+                before={"label": before},
+                after={"label": counter.label},
+            )
         return counter
 
-    async def unpair(self, member: VenueMember) -> None:
+    async def unpair(self, member: VenueMember, *, who: Actor) -> None:
         """Remove the counter. Its phone stops working on its next call; the row stays as
         history and the next pairing link starts a new counter."""
         counter = await self.get(member)
@@ -148,10 +167,39 @@ class CounterService:
         counter.revoked_by_member_id = member.id
         counter.token_hash = None
         await self.session.flush()
+        await self._record(
+            who,
+            member.venue_id,
+            "counter.unpaired",
+            before={"status": CounterStatus.ACTIVE},
+            after={"status": counter.status, "revoke_reason": counter.revoke_reason},
+        )
+
+    async def _record(
+        self,
+        who: Actor,
+        venue_id: uuid.UUID,
+        action: str,
+        *,
+        before: dict[str, object] | None = None,
+        after: dict[str, object] | None = None,
+    ) -> None:
+        venue = await self.session.get(Venue, venue_id)
+        assert venue is not None  # FK
+        await record(
+            self.session,
+            who,
+            action,
+            "counter_devices",
+            f"{venue.venue_code}/counter",
+            before=before,
+            after=after,
+        )
 
     # --- phone side ------------------------------------------------------------------
 
-    async def pair(self, raw_token: str) -> PairedDevice:
+    async def pair(self, raw_token: str, *, who: Actor) -> PairedDevice:
+        """`who` is the phone's request; once paired, the entries name the counter as actor."""
         token = await self.tokens.consume(
             raw_token, (TokenType.DEVICE_PAIRING,), SubjectType.VENUE_MEMBER
         )
@@ -176,11 +224,24 @@ class CounterService:
 
         venue = await self.session.get(Venue, counter.venue_id)
         assert venue is not None  # FK
-        if venue.status == VenueStatus.SIGNED:
+        went_live = venue.status == VenueStatus.SIGNED
+        if went_live:
             venue.status = VenueStatus.COUNTER_LIVE  # the first pairing puts the venue live
             if venue.live_at is None:
                 venue.live_at = now
         await self.session.flush()
+        phone = who.acting_as(ActorType.DEVICE, counter.id)
+        await self._record(phone, venue.id, "counter.paired")
+        if went_live:
+            await record(
+                self.session,
+                phone,
+                "venue.status_changed",
+                "venues",
+                venue.venue_code,
+                before={"status": VenueStatus.SIGNED},
+                after={"status": venue.status},
+            )
         await self.session.refresh(counter)
         await self.session.refresh(venue)
         return PairedDevice(counter=counter, venue=venue, device_token=device_token)

@@ -2,10 +2,12 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from app.common.dependencies import DBSession
 from app.common.schemas import CustomResponse
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor
 from app.modules.auth.dependencies import CurrentVenueMember
 from app.modules.venues.profile import VenueProfileService
 from app.modules.venues.schemas import VenueBillingOut, VenueProfileOut, VenueProfileUpdate
@@ -33,9 +35,10 @@ async def profile(
     summary="Edit my place: name, description, address, landmark, area, opening hours",
 )
 async def update_profile(
-    body: VenueProfileUpdate, member: CurrentVenueMember, venues: ProfileDep
+    body: VenueProfileUpdate, request: Request, member: CurrentVenueMember, venues: ProfileDep
 ) -> CustomResponse[VenueProfileOut]:
-    return CustomResponse(message="Saved.", data=await venues.update(member, body))
+    who = actor(request, ActorType.VENUE_MEMBER, member.id)
+    return CustomResponse(message="Saved.", data=await venues.update(member, body, who=who))
 
 
 @router.get(

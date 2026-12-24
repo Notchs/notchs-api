@@ -531,7 +531,11 @@ only add and read rows, never change or delete them. The table is split by month
   changed and reset, wrong current passwords, logouts, a stolen session reused, venue email
   changes; every admin action (applications, venue status and location, removing a Notch,
   claims and bill photos, blocking and deleting customers, the admin team, tags, rewards, the
-  test tools). Venue and customer actions follow.
+  test tools); every venue action (profile edits with the changed fields, tags and menu by
+  name, the counter phone as `counter_devices`, `<venue code>/counter`: link, pairing by the
+  phone itself (actor `device`, which also records the venue going live), rename, removal; the
+  application form's email code, verification and submission, as a visitor). Customer actions
+  follow.
 - **Keeping:** 2 years. The app can't delete rows; removing old months (and adding the months
   after December 2027) is a job still to build. Later rows go to the default part of the table
   until then, so nothing is lost.
