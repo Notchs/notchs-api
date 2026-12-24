@@ -534,8 +534,13 @@ only add and read rows, never change or delete them. The table is split by month
   test tools); every venue action (profile edits with the changed fields, tags and menu by
   name, the counter phone as `counter_devices`, `<venue code>/counter`: link, pairing by the
   phone itself (actor `device`, which also records the venue going live), rename, removal; the
-  application form's email code, verification and submission, as a visitor). Customer actions
-  follow.
+  application form's email code, verification and submission, as a visitor); every customer
+  action (joining on WhatsApp and agreeing to the privacy notice, login links sent, refused and
+  used, a bad or blocked link (kept), profile edits by field name only, the photo, leaderboard
+  visibility, phone change started, done or refused, deleting their own account (`by: self`;
+  support deletions say `by: support`), starting a claim and sending its bill photo, adding who
+  invited them). Messages from WhatsApp have no IP address. Admins made with `python -m app.cli`
+  or from `FIRST_ADMIN_*` at startup are recorded with the actor `system`.
 - **Keeping:** 2 years. The app can't delete rows; removing old months (and adding the months
   after December 2027) is a job still to build. Later rows go to the default part of the table
   until then, so nothing is lost.
