@@ -17,6 +17,8 @@ from app.common.http import client_ip, user_agent
 from app.common.schemas import CustomResponse
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor, record
 from app.modules.auth.cookies import set_session_cookies
 from app.modules.auth.customer_auth import CustomerAuthService
 from app.modules.auth.dependencies import CurrentFullAdmin
@@ -68,6 +70,9 @@ async def login_as_customer(
         refresh_expires_at=issued.refresh_expires_at,
     )
     # IDs only, never the number.
+    await record(
+        session, actor(request, ActorType.ADMIN, admin.id), "auth.dev_login", "users", str(user.id)
+    )
     logger.info("Admin %s logged in as customer %s (dev tool)", admin.id, user.id)
     return CustomResponse(
         message="Logged in as this customer.",

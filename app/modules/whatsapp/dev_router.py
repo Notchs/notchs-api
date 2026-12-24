@@ -10,7 +10,7 @@ a working login link for the customer with that number.
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select
 
 from app.clients.whatsapp import SendResult
@@ -19,6 +19,8 @@ from app.common.phone import masked_phone
 from app.common.schemas import CustomResponse
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor, record
 from app.modules.auth.dependencies import CurrentFullAdmin
 from app.modules.whatsapp.bot import WhatsAppBot
 from app.modules.whatsapp.models import WhatsAppMessage
@@ -118,6 +120,7 @@ def meta_payload(phone_e164: str, text: str | None, button: str | None = None) -
 )
 async def simulate_inbound(
     body: SimulateInboundIn,
+    request: Request,
     admin: CurrentFullAdmin,
     session: DBSession,
     processor: ProcessorDep,
@@ -134,6 +137,14 @@ async def simulate_inbound(
 
     customer_id = await session.scalar(
         select(WhatsAppMessage.user_id).where(WhatsAppMessage.id == message_id)
+    )
+    # The message's id, never the number or the text.
+    await record(
+        session,
+        actor(request, ActorType.ADMIN, admin.id),
+        "whatsapp.simulated",
+        "whatsapp_messages",
+        str(message_id),
     )
     logger.info("Admin %s simulated a WhatsApp message from %s", admin.id, masked_phone(body.phone))
     return CustomResponse(

@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.modules.admin_panel.router import router as admin_panel_router
 from app.modules.admin_users.router import router as admin_users_router
+from app.modules.audit.router import router as audit_logs_router
 from app.modules.auth.admin_router import router as admin_auth_router
 from app.modules.auth.dev_router import router as auth_dev_router
 from app.modules.auth.router import router as auth_router
@@ -42,6 +43,7 @@ api_router.include_router(admin_auth_router)
 api_router.include_router(admin_users_router)
 api_router.include_router(admin_applications_router)
 api_router.include_router(admin_panel_router)
+api_router.include_router(audit_logs_router)
 api_router.include_router(leaderboards_router)
 api_router.include_router(cities_router)
 api_router.include_router(venue_map_router)

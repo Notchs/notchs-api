@@ -1,7 +1,8 @@
 """Reviewing applications in the admin panel: list, view, approve, reject.
 
 Approval creates the venue (status `signed`) and its owner login in one transaction, then
-returns the "set your password" email for the router to send.
+returns the "set your password" email for the router to send. Approvals and rejections are in
+the audit log (`who`, the admin).
 """
 
 import re
@@ -16,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.email import EmailMessage
 from app.common.dependencies import PaginationParams
-from app.modules.admin_users.models import AdminUser
+from app.modules.audit.service import Actor, record
 from app.modules.auth.venue_auth import VenueAuthService
 from app.modules.locations.models import Area
 from app.modules.venue_applications import messages
@@ -79,7 +80,7 @@ class ApplicationReviewService:
         return application
 
     async def approve(
-        self, ref: str, admin: AdminUser, body: ApproveIn
+        self, ref: str, who: Actor, body: ApproveIn
     ) -> tuple[VenueApplication, Venue, VenueMember, EmailMessage]:
         application = await self._pending(ref)
         if body.area_id is not None:
@@ -109,7 +110,7 @@ class ApplicationReviewService:
                 longitude=longitude,
             )
         )
-        venue = await venues.set_status(venue.id, VenueStatus.SIGNED, admin_id=admin.id)
+        venue = await venues.set_status(venue.id, VenueStatus.SIGNED, admin_id=who.id)
 
         member = VenueMember(
             venue_id=venue.id,
@@ -126,21 +127,67 @@ class ApplicationReviewService:
         except IntegrityError as exc:
             raise ApplicationDuplicateException() from exc
 
-        self._mark_reviewed(application, admin, ApplicationStatus.APPROVED)
+        before = application.status
+        self._mark_reviewed(application, who, ApplicationStatus.APPROVED)
         application.venue_id = venue.id
         await self.session.flush()
         await self.session.refresh(application)  # updated_at is set by the database
+        await record(
+            self.session,
+            who,
+            "application.approved",
+            "venue_applications",
+            application.application_code,
+            before={"status": before},
+            after={"status": application.status, "venue": venue.venue_code},
+        )
+        await record(
+            self.session,
+            who,
+            "venue.created",
+            "venues",
+            venue.venue_code,
+            after={
+                "name": venue.name,
+                "category": venue.category,
+                "status": venue.status,
+                "founding_venue_no": venue.founding_venue_no,
+                "application": application.application_code,
+            },
+        )
+        await record(
+            self.session,
+            who,
+            "venue_member.created",
+            "venue_members",
+            str(member.id),
+            after={"role": member.role, "venue": venue.venue_code},
+        )
         welcome = await VenueAuthService(self.session, self.redis).welcome_email(member, venue)
         return application, venue, member, welcome
 
     async def reject(
-        self, ref: str, admin: AdminUser, body: RejectIn
+        self, ref: str, who: Actor, body: RejectIn
     ) -> tuple[VenueApplication, EmailMessage | None]:
         application = await self._pending(ref)
+        before = application.status
         application.rejection_reason = body.reason or None
-        self._mark_reviewed(application, admin, ApplicationStatus.REJECTED)
+        self._mark_reviewed(application, who, ApplicationStatus.REJECTED)
         await self.session.flush()
         await self.session.refresh(application)  # updated_at is set by the database
+        await record(
+            self.session,
+            who,
+            "application.rejected",
+            "venue_applications",
+            application.application_code,
+            before={"status": before},
+            after={
+                "status": application.status,
+                "rejection_reason": application.rejection_reason,
+                "applicant_told": body.notify,
+            },
+        )
         notice = (
             messages.application_rejected_email(application=application) if body.notify else None
         )
@@ -154,8 +201,8 @@ class ApplicationReviewService:
 
     @staticmethod
     def _mark_reviewed(
-        application: VenueApplication, admin: AdminUser, status: ApplicationStatus
+        application: VenueApplication, who: Actor, status: ApplicationStatus
     ) -> None:
         application.status = status
-        application.reviewed_by_admin_id = admin.id
+        application.reviewed_by_admin_id = who.id
         application.reviewed_at = datetime.now(UTC)

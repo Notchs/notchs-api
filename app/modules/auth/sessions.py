@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.logging import get_logger
 from app.modules.admin_users.models import AdminUser
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor, record
 from app.modules.auth.access_tokens import create_access_token
 from app.modules.auth.enums import AccountStatus, RevokeReason, SubjectType, TokenType
 from app.modules.auth.exceptions import NotAuthenticatedException
@@ -28,6 +30,13 @@ logger = get_logger(__name__)
 # Two browser tabs can refresh with the same cookie at almost the same time. A reuse inside
 # this window is treated as that race (the request just fails), not as a stolen token.
 REUSE_GRACE = timedelta(seconds=10)
+
+# The account a session belongs to, as the audit log names it.
+SUBJECT_TABLE = {
+    SubjectType.USER: "users",
+    SubjectType.VENUE_MEMBER: "venue_members",
+    SubjectType.ADMIN: "admin_users",
+}
 
 SUBJECT_COLUMN = {
     SubjectType.USER: AuthToken.user_id,
@@ -119,8 +128,12 @@ class SessionService:
         *,
         ip: str | None = None,
         user_agent: str | None = None,
+        who: Actor | None = None,
     ) -> IssuedSession:
-        """Swap a refresh token for a new session. Raises NotAuthenticated if it can't be used."""
+        """Swap a refresh token for a new session. Raises NotAuthenticated if it can't be used.
+
+        A reused token (someone else has a copy) is audited, with `who` as the request that
+        brought it; ordinary refreshes are not."""
         now = datetime.now(UTC)
         token = await self.session.scalar(
             select(AuthToken)
@@ -141,7 +154,13 @@ class SessionService:
                     token.subject_type,
                 )
                 await self._revoke_family(token.family_id, now, RevokeReason.REUSE_DETECTED)
-                # Keep the revocation even though this request fails.
+                await record(
+                    self.session,
+                    who or Actor(ActorType.PUBLIC, None, ip=ip),
+                    "auth.session_reuse_detected",
+                    *_account_of(token),
+                )
+                # Keep the revocation (and its entry) even though this request fails.
                 await self.session.commit()
             raise NotAuthenticatedException()
 
@@ -157,8 +176,9 @@ class SessionService:
         token.used_at = now
         return await self._issue(subject, token.family_id, ip=ip, user_agent=user_agent)
 
-    async def end(self, raw_refresh_token: str, subject_type: SubjectType) -> None:
-        """Logout: revoke the session family of this refresh token. Unknown tokens are ignored."""
+    async def end(self, raw_refresh_token: str, subject_type: SubjectType, *, who: Actor) -> None:
+        """Logout: revoke the session family of this refresh token. Unknown tokens are ignored.
+        `who` is the request; the audit entry names the account that logged out."""
         token = await self.session.scalar(
             select(AuthToken).where(
                 AuthToken.token_hash == hash_token(raw_refresh_token),
@@ -168,6 +188,11 @@ class SessionService:
         )
         if token is not None:
             await self._revoke_family(token.family_id, datetime.now(UTC), RevokeReason.LOGOUT)
+            table, account_id = _account_of(token)
+            account = who.acting_as(
+                ActorType(token.subject_type), uuid.UUID(account_id) if account_id else None
+            )
+            await record(self.session, account, "auth.logout", table, account_id)
 
     async def end_all(
         self, subject: Subject, reason: RevokeReason, *, keep_family: uuid.UUID | None = None
@@ -249,3 +274,14 @@ class SessionService:
             .where(AuthToken.family_id == family_id, AuthToken.revoked_at.is_(None))
             .values(revoked_at=now, revoke_reason=reason)
         )
+
+
+def _account_of(token: AuthToken) -> tuple[str, str | None]:
+    """The audit entry's record for a session: the account's table and id."""
+    subject_type = SubjectType(token.subject_type)
+    account_id = {
+        SubjectType.USER: token.user_id,
+        SubjectType.VENUE_MEMBER: token.venue_member_id,
+        SubjectType.ADMIN: token.admin_user_id,
+    }[subject_type]
+    return SUBJECT_TABLE[subject_type], str(account_id) if account_id else None

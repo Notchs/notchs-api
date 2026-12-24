@@ -3,11 +3,13 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
 from app.common.dependencies import DBSession, Pagination, RedisClient
 from app.common.schemas import CustomResponse, PaginatedResponse
 from app.jobs.email import EmailQueue, get_email_queue
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor
 from app.modules.auth.dependencies import CurrentAdmin, CurrentFullAdmin
 from app.modules.venue_applications.admin_service import ApplicationReviewService
 from app.modules.venue_applications.models import ApplicationStatus
@@ -69,12 +71,14 @@ async def get_application(
 async def approve(
     ref: str,
     body: ApproveIn,
+    request: Request,
     admin: CurrentFullAdmin,
     service: ReviewServiceDep,
     background: BackgroundTasks,
     emails: EmailQueueDep,
 ) -> CustomResponse[ApprovedOut]:
-    application, venue, member, welcome = await service.approve(ref, admin, body)
+    who = actor(request, ActorType.ADMIN, admin.id)
+    application, venue, member, welcome = await service.approve(ref, who, body)
     background.add_task(emails.enqueue, welcome)
     return CustomResponse(
         message=f"Approved. {member.email} will get a link to set their password.",
@@ -96,12 +100,14 @@ async def approve(
 async def reject(
     ref: str,
     body: RejectIn,
+    request: Request,
     admin: CurrentFullAdmin,
     service: ReviewServiceDep,
     background: BackgroundTasks,
     emails: EmailQueueDep,
 ) -> CustomResponse[ApplicationOut]:
-    application, notice = await service.reject(ref, admin, body)
+    who = actor(request, ActorType.ADMIN, admin.id)
+    application, notice = await service.reject(ref, who, body)
     if notice is not None:
         background.add_task(emails.enqueue, notice)
     return CustomResponse(message="Rejected.", data=ApplicationOut.model_validate(application))
