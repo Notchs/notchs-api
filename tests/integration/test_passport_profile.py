@@ -11,6 +11,8 @@ from PIL import Image
 from sqlalchemy import select
 
 from app.common.time import ist_date
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor
 from app.modules.consents.models import Consent
 from app.modules.locations.models import City, CityStatus
 from app.modules.passport.service import MAX_PHOTOS_PER_HOUR
@@ -320,7 +322,8 @@ async def test_deleting_the_account_removes_the_picture_and_birthday(
     assert (await upload(api, cookies, picture())).status_code == 200
     user_id = user.id
 
-    assert await delete_customer(db, redis, user_id, storage=storage)
+    who = Actor(ActorType.USER, user_id)
+    assert await delete_customer(db, redis, user_id, who=who, storage=storage)
 
     await db.refresh(user)
     assert (user.birth_date, user.photo_s3_key) == (None, None)

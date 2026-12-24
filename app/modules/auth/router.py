@@ -87,7 +87,7 @@ CustomerAuthServiceDep = Annotated[CustomerAuthService, Depends(get_customer_aut
 async def consume_customer_link(
     body: ConsumeLinkIn, request: Request, response: Response, auth: CustomerAuthServiceDep
 ) -> CustomResponse[CustomerBriefOut]:
-    login = await auth.consume(body.token, ip=client_ip(request), user_agent=user_agent(request))
+    login = await auth.consume(body.token, who=visitor(request), user_agent=user_agent(request))
     issued = login.session
     set_session_cookies(
         response,

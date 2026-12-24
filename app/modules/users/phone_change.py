@@ -25,6 +25,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import rate_limit
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor, record
 from app.modules.auth.tokens import hash_token
 from app.modules.users.models import User, UserStatus
 
@@ -72,8 +74,9 @@ class PhoneChangeService:
         self.session = session
         self.redis = redis
 
-    async def start(self, user: User) -> PhoneChangeStart | None:
-        """A new code (the previous one stops working), or None if asked for too often."""
+    async def start(self, user: User, *, who: Actor) -> PhoneChangeStart | None:
+        """A new code (the previous one stops working), or None if asked for too often.
+        Audited without the code; numbers are never in the log."""
         if not await rate_limit.hit(
             self.redis,
             f"rl:phone_change:start:{user.id}",
@@ -81,6 +84,7 @@ class PhoneChangeService:
             window_seconds=WINDOW_SECONDS,
         ):
             return None
+        await record(self.session, who, "customer.phone_change_started", "users", str(user.id))
         previous = await self.redis.getdel(_user_key(user.id))
         if previous:
             await self.redis.delete(f"pc:code:{previous}")
@@ -117,12 +121,21 @@ class PhoneChangeService:
             return PhoneChangeOutcome.SAME, user
         taken = await self.session.scalar(select(User.id).where(User.phone_e164 == new_phone))
         if taken is not None:
+            await self._record(user, "customer.phone_change_refused", {"reason": "number_taken"})
             return PhoneChangeOutcome.TAKEN, user
         try:
             async with self.session.begin_nested():
                 user.phone_e164 = new_phone
                 await self.session.flush()
         except IntegrityError:  # the number signed up at the same moment
+            await self._record(user, "customer.phone_change_refused", {"reason": "number_taken"})
             return PhoneChangeOutcome.TAKEN, user
+        await self._record(user, "customer.phone_changed")
         logger.info("Customer %s moved to a new WhatsApp number", user.id)
         return PhoneChangeOutcome.CHANGED, user
+
+    async def _record(self, user: User, action: str, after: dict[str, str] | None = None) -> None:
+        """Sent from WhatsApp, so by the customer. Neither number is ever stored."""
+        await record(
+            self.session, Actor(ActorType.USER, user.id), action, "users", str(user.id), after=after
+        )

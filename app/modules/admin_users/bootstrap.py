@@ -29,12 +29,17 @@ from app.core.logging import get_logger
 from app.jobs.email import EmailQueue
 from app.modules.admin_users.models import AdminRole, AdminUser
 from app.modules.admin_users.roles import built_in_role
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor, record
 from app.modules.auth.admin_auth import AdminAuthService
 from app.modules.auth.enums import AccountStatus
 from app.modules.auth.exceptions import PasswordInvalidException
 from app.modules.auth.passwords import check_password_policy, hash_password_async
 
 logger = get_logger(__name__)
+
+# The API itself at startup, from its settings: the audit log says "system".
+SETTINGS = Actor(ActorType.SYSTEM, None)
 
 
 async def _password_hash(email: str) -> str | None:
@@ -73,6 +78,7 @@ async def ensure_first_admin(session: AsyncSession, redis: Redis, emails: EmailQ
         admin.password_hash = password_hash
         admin.password_changed_at = datetime.now(UTC)
         admin.status = AccountStatus.ACTIVE
+        await _record(session, "auth.password_set", admin, status=AccountStatus.ACTIVE)
         await session.commit()
         logger.info("Admin %s got its first password from settings", admin.admin_user_code)
         return True
@@ -89,6 +95,7 @@ async def ensure_first_admin(session: AsyncSession, redis: Redis, emails: EmailQ
     )
     session.add(admin)
     await session.flush()
+    await _record(session, "admin.created", admin, role=AdminRole.ADMIN, status=admin.status)
     if password_hash is not None:
         await session.commit()
         logger.info("Created admin %s from settings, with a password", admin.admin_user_code)
@@ -100,3 +107,9 @@ async def ensure_first_admin(session: AsyncSession, redis: Redis, emails: EmailQ
     await emails.enqueue(message)
     logger.info("Created admin %s from settings; set-password link queued", admin.admin_user_code)
     return True
+
+
+async def _record(session: AsyncSession, action: str, admin: AdminUser, **after: object) -> None:
+    await record(
+        session, SETTINGS, action, "admin_users", str(admin.id), after={"via": "settings"} | after
+    )

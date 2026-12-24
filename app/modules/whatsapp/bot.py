@@ -45,6 +45,8 @@ from app.clients.whatsapp import WhatsAppClient
 from app.common.phone import masked_phone
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor, record
 from app.modules.auth.customer_auth import LINK_WINDOW_SECONDS, CustomerAuthService
 from app.modules.auth.enums import TokenType
 from app.modules.auth.exceptions import AuthRateLimitedException, TokenInvalidException
@@ -212,10 +214,11 @@ async def find_or_create_customer(
     name = clean_name(profile_name)
     handles = UserRepository(session)
     user = None
+    created = False
     for _ in range(HANDLE_ATTEMPTS):
         # Any conflict is skipped: the phone number (they exist already), or the handle, when
         # another new customer took the same one a moment ago. Then a new handle is tried.
-        await session.execute(
+        result = await session.execute(
             insert(User)
             .values(
                 phone_e164=phone_e164,
@@ -224,10 +227,21 @@ async def find_or_create_customer(
             )
             .on_conflict_do_nothing()
         )
+        created = result.rowcount == 1  # type: ignore[attr-defined]
         user = await session.scalar(select(User).where(User.phone_e164 == phone_e164))
         if user is not None:
             break
     assert user is not None
+    if created:
+        # The account's id only: never the number or the name.
+        await record(
+            session,
+            Actor(ActorType.USER, user.id),
+            "customer.created",
+            "users",
+            str(user.id),
+            after={"via": "whatsapp"},
+        )
     if user.name is None and name is not None:
         user.name = name
     return user
@@ -508,6 +522,14 @@ class WhatsAppBot:
             wording=consent_text(),
             channel=ConsentChannel.WHATSAPP,
             accepted_at=now,
+        )
+        await record(
+            session,
+            Actor(ActorType.USER, user.id),
+            "customer.consent_given",
+            "users",
+            str(user.id),
+            after={"purpose": ConsentPurpose.PRIVACY_NOTICE, "version": CONSENT_VERSION},
         )
         await session.refresh(user)
         link = await self._link_if_possible(session, user)

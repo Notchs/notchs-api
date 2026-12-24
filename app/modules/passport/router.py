@@ -5,11 +5,13 @@ Rank and leaderboard visibility stay in `/leaderboards/me`.
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 
 from app.clients.storage import PhotoStorage, get_photo_storage
 from app.common.dependencies import DBSession, RedisClient
 from app.common.schemas import CustomResponse, PaginatedResponse
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor, actor
 from app.modules.auth.cookies import clear_session_cookies
 from app.modules.auth.dependencies import CurrentUser
 from app.modules.auth.enums import SubjectType
@@ -27,6 +29,7 @@ from app.modules.passport.schemas import (
 )
 from app.modules.passport.service import PassportService
 from app.modules.users.deletion import delete_customer
+from app.modules.users.models import User
 from app.modules.users.phone_change import COMMAND, PhoneChangeService
 from app.modules.users.photos import MAX_UPLOAD_BYTES
 
@@ -44,6 +47,11 @@ def get_passport_service(
 PassportDep = Annotated[PassportService, Depends(get_passport_service)]
 
 
+def _me(request: Request, user: User) -> Actor:
+    """The customer, for the audit log."""
+    return actor(request, ActorType.USER, user.id)
+
+
 @router.get("", response_model=CustomResponse[MeOut], summary="My profile and totals")
 async def me(user: CurrentUser, passport: PassportDep) -> CustomResponse[MeOut]:
     return CustomResponse(message="OK", data=await passport.me(user))
@@ -55,9 +63,10 @@ async def me(user: CurrentUser, passport: PassportDep) -> CustomResponse[MeOut]:
     summary="Change my name, area, theme, Instagram (and whether venues see it) or date of birth",
 )
 async def update_me(
-    body: MeUpdate, user: CurrentUser, passport: PassportDep
+    body: MeUpdate, request: Request, user: CurrentUser, passport: PassportDep
 ) -> CustomResponse[MeOut]:
-    return CustomResponse(message="Saved.", data=await passport.update_me(user, body))
+    data = await passport.update_me(user, body, who=_me(request, user))
+    return CustomResponse(message="Saved.", data=data)
 
 
 @router.get(
@@ -102,18 +111,23 @@ async def notches_by_location(
     summary="Upload or replace my profile picture (JPG, PNG or WebP, up to 5 MB)",
 )
 async def set_photo(
+    request: Request,
     user: CurrentUser,
     passport: PassportDep,
     photo: Annotated[UploadFile, File(description="The picture")],
 ) -> CustomResponse[MeOut]:
     # Never more than one byte past the limit is read, whatever the client sends.
     data = await photo.read(MAX_UPLOAD_BYTES + 1)
-    return CustomResponse(message="Saved.", data=await passport.set_photo(user, data))
+    saved = await passport.set_photo(user, data, who=_me(request, user))
+    return CustomResponse(message="Saved.", data=saved)
 
 
 @router.delete("/photo", response_model=CustomResponse[MeOut], summary="Remove my profile picture")
-async def remove_photo(user: CurrentUser, passport: PassportDep) -> CustomResponse[MeOut]:
-    return CustomResponse(message="Removed.", data=await passport.remove_photo(user))
+async def remove_photo(
+    request: Request, user: CurrentUser, passport: PassportDep
+) -> CustomResponse[MeOut]:
+    data = await passport.remove_photo(user, who=_me(request, user))
+    return CustomResponse(message="Removed.", data=data)
 
 
 @router.get(
@@ -141,9 +155,9 @@ async def reward(user: CurrentUser, passport: PassportDep) -> CustomResponse[Rew
     summary="A code to move my account to a new number: send it from that number on WhatsApp",
 )
 async def phone_change(
-    user: CurrentUser, session: DBSession, redis: RedisClient
+    request: Request, user: CurrentUser, session: DBSession, redis: RedisClient
 ) -> CustomResponse[PhoneChangeOut]:
-    started = await PhoneChangeService(session, redis).start(user)
+    started = await PhoneChangeService(session, redis).start(user, who=_me(request, user))
     if started is None:
         raise PhoneChangeRateLimitedException()
     return CustomResponse(
@@ -163,11 +177,12 @@ async def phone_change(
 )
 async def delete_me(
     body: DeleteMeIn,
+    request: Request,
     user: CurrentUser,
     session: DBSession,
     redis: RedisClient,
     response: Response,
 ) -> CustomResponse[None]:
-    await delete_customer(session, redis, user.id)
+    await delete_customer(session, redis, user.id, who=_me(request, user))
     clear_session_cookies(response, SubjectType.USER)
     return CustomResponse(message="Your account and personal data are deleted.")

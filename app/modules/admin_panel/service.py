@@ -324,11 +324,8 @@ class AdminPanelService:
         user = await self.repository.customer_by_handle(handle)
         if user is None or user.status == UserStatus.DELETED:
             raise AdminCustomerNotFoundException()
-        await delete_customer(self.session, self.redis, user.id)
-        # The id only: the row is now an empty shell, and the log keeps nothing about them.
-        await record(
-            self.session, who, "customer.deleted", "users", str(user.id), after={"by": "support"}
-        )
+        # Audited inside, with the deletion (the account's id only).
+        await delete_customer(self.session, self.redis, user.id, who=who)
         logger.info("Admin %s deleted customer %s on request", who.id, user.id)
 
 

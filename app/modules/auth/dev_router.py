@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import select
 
 from app.common.dependencies import DBSession, RedisClient, not_in_production
-from app.common.http import client_ip, user_agent
+from app.common.http import user_agent
 from app.common.schemas import CustomResponse
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -59,7 +59,8 @@ async def login_as_customer(
     if user is None or user.consent_at is None or await active_user(session, user.id) is None:
         raise DevCustomerNotFoundException()
 
-    login = await auth.dev_login(user, ip=client_ip(request), user_agent=user_agent(request))
+    who = actor(request, ActorType.ADMIN, admin.id)
+    login = await auth.dev_login(user, who=who, user_agent=user_agent(request))
     issued = login.session
     set_session_cookies(
         response,
@@ -70,9 +71,7 @@ async def login_as_customer(
         refresh_expires_at=issued.refresh_expires_at,
     )
     # IDs only, never the number.
-    await record(
-        session, actor(request, ActorType.ADMIN, admin.id), "auth.dev_login", "users", str(user.id)
-    )
+    await record(session, who, "auth.dev_login", "users", str(user.id))
     logger.info("Admin %s logged in as customer %s (dev tool)", admin.id, user.id)
     return CustomResponse(
         message="Logged in as this customer.",

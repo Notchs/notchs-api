@@ -57,11 +57,12 @@ async def venues(
     summary="Start a claim: then send the code and the bill photo on WhatsApp, today",
 )
 async def start(
-    body: ClaimStartIn, user: CurrentUser, claims: ClaimDep
+    body: ClaimStartIn, request: Request, user: CurrentUser, claims: ClaimDep
 ) -> CustomResponse[ClaimStartOut]:
+    who = actor(request, ActorType.USER, user.id)
     return CustomResponse(
         message="Send the code, then a photo of your bill, on WhatsApp today.",
-        data=await claims.start(user, body.venue_code),
+        data=await claims.start(user, body.venue_code, who=who),
     )
 
 

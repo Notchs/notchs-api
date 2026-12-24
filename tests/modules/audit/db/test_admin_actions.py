@@ -223,8 +223,9 @@ async def test_claims_seen_approved_and_rejected(
     )
 
     assert (photo.status_code, approved.status_code, rejected.status_code) == (200, 200, 200)
-    viewed, ok = await entries(db, entity_id=first)
-    (no,) = await entries(db, entity_id=second)
+    # The customer's own entries (claim.started, claim.photo_attached) come first.
+    *_, viewed, ok = await entries(db, entity_id=first)
+    *_, no = await entries(db, entity_id=second)
     assert [viewed.action, ok.action, no.action] == [
         "claim.photo_viewed",
         "claim.approved",

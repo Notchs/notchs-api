@@ -31,6 +31,7 @@ from app.common.dependencies import PaginationParams
 from app.common.time import IST, ist_date
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.modules.audit.models import ActorType
 from app.modules.audit.service import Actor, record
 from app.modules.claims.exceptions import (
     ClaimAlreadyNotchedException,
@@ -147,7 +148,7 @@ class ClaimService:
         ]
 
     async def start(
-        self, user: User, venue_code: str, now: datetime | None = None
+        self, user: User, venue_code: str, *, who: Actor, now: datetime | None = None
     ) -> ClaimStartOut:
         now = now or datetime.now(UTC)
         today = ist_date(now)
@@ -179,6 +180,14 @@ class ClaimService:
                 self.session.add(claim)
         except IntegrityError:  # unreachable while the customer row is locked; kept as a guard
             raise ClaimExistsException() from None
+        await record(
+            self.session,
+            who,
+            "claim.started",
+            "visit_claims",
+            claim.claim_code,
+            after={"venue": venue.venue_code},
+        )
         logger.info("Claim %s started at venue %s", claim.claim_code, venue.venue_code)
         return self._started(claim, venue, today)
 
@@ -246,6 +255,16 @@ class ClaimService:
         claim.photo_received_at = received
         claim.status = ClaimStatus.IN_REVIEW
         await self.session.flush()
+        # Sent on WhatsApp, so by the customer. The photo itself is never in the log.
+        await record(
+            self.session,
+            Actor(ActorType.USER, user.id),
+            "claim.photo_attached",
+            "visit_claims",
+            claim.claim_code,
+            before={"status": ClaimStatus.AWAITING_PHOTO},
+            after={"status": ClaimStatus.IN_REVIEW},
+        )
         venue = await self.session.get(Venue, claim.venue_id)
         logger.info("Claim %s: photo received", claim.claim_code)
         return BotResult(PhotoOutcome.ATTACHED, venue.name if venue else None)
