@@ -14,6 +14,7 @@ from app.clients.email import EmailMessage
 from app.clients.google_maps import GoogleMapsClient
 from app.core import rate_limit
 from app.core.config import settings
+from app.modules.audit.service import Actor, record
 from app.modules.auth import messages as auth_messages
 from app.modules.auth.emails import is_disposable, normalize_email
 from app.modules.auth.enums import OtpPurpose
@@ -53,30 +54,37 @@ class VenueApplicationService:
         self.codes = EmailCodes(redis)
         self.redis = redis
 
-    async def send_code(self, email: str, *, ip: str | None) -> EmailMessage:
+    async def send_code(self, email: str, *, who: Actor) -> EmailMessage:
         """Code for the application form. An address that already has a pending application or a
         venue login is told so here and gets no code: an exception to CLAUDE.md's generic-message
         rule, agreed by the team on 5 Nov 2026. Submit still refuses duplicates as a safety net."""
         email = normalize_email(email)
+        ip = who.ip
         if is_disposable(email):
             raise EmailNotAllowedException()
         await self._refuse_taken(email, ip=ip)
         code = await self.codes.issue(OtpPurpose.APPLICATION, email, ip=ip or "unknown")
+        # No application exists yet, and the address isn't kept: the entry says only that it
+        # happened, and from where.
+        await record(self.session, who, "application.email_code_sent", "venue_applications", None)
         return auth_messages.email_code_email(to=email, code=code, purpose=CODE_PURPOSE_TEXT)
 
-    async def verify_code(self, email: str, code: str) -> str:
+    async def verify_code(self, email: str, code: str, *, who: Actor) -> str:
         """Check the code and return the verification token the form submits with."""
         await self.codes.verify(OtpPurpose.APPLICATION, email, code)
-        return await self.codes.issue_verification_token(email)
+        token = await self.codes.issue_verification_token(email)
+        await record(self.session, who, "application.email_verified", "venue_applications", None)
+        return token
 
     async def submit(
-        self, form: ApplicationCreate, *, ip: str | None
+        self, form: ApplicationCreate, *, who: Actor
     ) -> tuple[VenueApplication, EmailMessage | None]:
         """Save a pending application. Returns it and the team's heads-up email, if one is set.
 
         The verification token is only used up once the application is saved, so a rejected
         submit (a typo in the form, say) can be fixed and sent again.
         """
+        ip = who.ip
         email = await self.codes.peek_verification_token(form.verification_token)
         if email is None:
             raise VerificationExpiredException()
@@ -115,6 +123,14 @@ class VenueApplicationService:
             raise ApplicationDuplicateException() from exc
 
         await self.codes.consume_verification_token(form.verification_token)
+        await record(
+            self.session,
+            who,
+            "application.submitted",
+            "venue_applications",
+            application.application_code,
+            after={"status": application.status, "category": application.category},
+        )
         notice = (
             messages.new_application_email(
                 to=settings.ADMIN_NOTIFY_EMAIL, application=application, city=city.name

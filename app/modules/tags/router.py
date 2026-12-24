@@ -108,9 +108,10 @@ async def get_venue_tags(
     "/tags", response_model=CustomResponse[list[TagOut]], summary="Replace the venue's tags (max 5)"
 )
 async def set_venue_tags(
-    body: VenueTagsIn, member: CurrentVenueMember, service: TagServiceDep
+    body: VenueTagsIn, request: Request, member: CurrentVenueMember, service: TagServiceDep
 ) -> CustomResponse[list[TagOut]]:
-    tags = await service.set_venue_tags(member.venue_id, body.tag_ids)
+    who = actor(request, ActorType.VENUE_MEMBER, member.id)
+    tags = await service.set_venue_tags(member.venue_id, body.tag_ids, who)
     return CustomResponse(message="Saved.", data=_out(tags))
 
 
@@ -130,7 +131,8 @@ async def get_venue_items(
     summary="Replace the menu, in order (max 10)",
 )
 async def set_venue_items(
-    body: VenueItemsIn, member: CurrentVenueMember, service: TagServiceDep
+    body: VenueItemsIn, request: Request, member: CurrentVenueMember, service: TagServiceDep
 ) -> CustomResponse[list[TagOut]]:
-    items = await service.set_venue_items(member.venue_id, body.tag_ids)
+    who = actor(request, ActorType.VENUE_MEMBER, member.id)
+    items = await service.set_venue_items(member.venue_id, body.tag_ids, who)
     return CustomResponse(message="Saved.", data=_out(items))

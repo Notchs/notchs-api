@@ -6,8 +6,9 @@ from fastapi import APIRouter, Depends, Request, Response, Security, status
 from fastapi.security import APIKeyCookie
 
 from app.common.dependencies import DBSession, RedisClient
-from app.common.http import client_ip
 from app.common.schemas import CustomResponse
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor, visitor
 from app.modules.auth.cookies import DEVICE_COOKIE, set_device_cookie
 from app.modules.auth.dependencies import CurrentVenueMember
 from app.modules.auth.schemas import ConsumeLinkIn
@@ -76,22 +77,24 @@ async def get_counter(
 async def pairing_link(
     member: CurrentVenueMember, request: Request, service: CounterServiceDep
 ) -> CustomResponse[PairingLinkOut]:
-    link = await service.pairing_link(member, ip=client_ip(request))
+    link = await service.pairing_link(member, who=actor(request, ActorType.VENUE_MEMBER, member.id))
     return CustomResponse(message="Open this link on the counter phone.", data=link)
 
 
 @owner_router.patch("", response_model=CustomResponse[CounterOut], summary="Rename the counter")
 async def rename(
-    body: CounterRenameIn, member: CurrentVenueMember, service: CounterServiceDep
+    body: CounterRenameIn, request: Request, member: CurrentVenueMember, service: CounterServiceDep
 ) -> CustomResponse[CounterOut]:
-    return CustomResponse(
-        message="Saved.", data=counter_out(await service.rename(member, body.counter_name))
-    )
+    who = actor(request, ActorType.VENUE_MEMBER, member.id)
+    counter = await service.rename(member, body.counter_name, who=who)
+    return CustomResponse(message="Saved.", data=counter_out(counter))
 
 
 @owner_router.delete("", status_code=status.HTTP_204_NO_CONTENT, summary="Remove the counter phone")
-async def unpair(member: CurrentVenueMember, service: CounterServiceDep) -> Response:
-    await service.unpair(member)
+async def unpair(
+    request: Request, member: CurrentVenueMember, service: CounterServiceDep
+) -> Response:
+    await service.unpair(member, who=actor(request, ActorType.VENUE_MEMBER, member.id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -104,9 +107,9 @@ async def unpair(member: CurrentVenueMember, service: CounterServiceDep) -> Resp
     summary="Pair this phone with the pairing link's token; sets the device cookie",
 )
 async def pair(
-    body: ConsumeLinkIn, response: Response, service: CounterServiceDep
+    body: ConsumeLinkIn, request: Request, response: Response, service: CounterServiceDep
 ) -> CustomResponse[DisplayConfigOut]:
-    paired = await service.pair(body.token)
+    paired = await service.pair(body.token, who=visitor(request))
     set_device_cookie(response, paired.device_token)
     response.headers["Cache-Control"] = NO_STORE
     return CustomResponse(
