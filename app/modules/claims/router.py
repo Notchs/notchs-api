@@ -6,11 +6,13 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.clients.whatsapp import WhatsAppClient, get_whatsapp_client
 from app.common.dependencies import DBSession, Pagination, RedisClient
 from app.common.schemas import CustomResponse, PaginatedResponse, PublicCode
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor
 from app.modules.auth.dependencies import CurrentAdmin, CurrentUser
 from app.modules.claims.models import ClaimStatus
 from app.modules.claims.schemas import (
@@ -100,8 +102,10 @@ async def get_claim(
     response_class=Response,
     summary="The bill photo, fetched from WhatsApp now (it keeps photos about 30 days)",
 )
-async def photo(claim_code: PublicCode, _: CurrentAdmin, claims: ClaimDep) -> Response:
-    media = await claims.photo(claim_code)
+async def photo(
+    claim_code: PublicCode, request: Request, admin: CurrentAdmin, claims: ClaimDep
+) -> Response:
+    media = await claims.photo(claim_code, actor(request, ActorType.ADMIN, admin.id))
     return Response(
         content=media.content,
         media_type=media.mime_type,
@@ -120,9 +124,13 @@ async def photo(claim_code: PublicCode, _: CurrentAdmin, claims: ClaimDep) -> Re
     summary="Count the visit: a Notch with points, marked verified",
 )
 async def approve(
-    claim_code: PublicCode, admin: CurrentAdmin, claims: ClaimDep, client: WhatsAppClientDep
+    claim_code: PublicCode,
+    request: Request,
+    admin: CurrentAdmin,
+    claims: ClaimDep,
+    client: WhatsAppClientDep,
 ) -> CustomResponse[ClaimDecisionOut]:
-    decision = await claims.approve(claim_code, admin, client)
+    decision = await claims.approve(claim_code, actor(request, ActorType.ADMIN, admin.id), client)
     return CustomResponse(message="Approved. The Notch is added.", data=decision)
 
 
@@ -134,9 +142,11 @@ async def approve(
 async def reject(
     claim_code: PublicCode,
     body: ClaimRejectIn,
+    request: Request,
     admin: CurrentAdmin,
     claims: ClaimDep,
     client: WhatsAppClientDep,
 ) -> CustomResponse[ClaimDecisionOut]:
-    decision = await claims.reject(claim_code, admin, body.reason, client, code=body.code)
+    who = actor(request, ActorType.ADMIN, admin.id)
+    decision = await claims.reject(claim_code, who, body.reason, client, code=body.code)
     return CustomResponse(message="Rejected.", data=decision)

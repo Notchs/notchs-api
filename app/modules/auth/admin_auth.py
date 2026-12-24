@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.clients.email import EmailMessage
 from app.core.config import settings
 from app.modules.admin_users.models import AdminUser
+from app.modules.audit.service import Actor
 from app.modules.auth import messages
 from app.modules.auth.enums import SubjectType
 from app.modules.auth.password_auth import AccountKind, PasswordAuthService, PasswordLogin
@@ -38,17 +39,19 @@ class AdminAuthService:
         self.passwords = PasswordAuthService(session, redis, ADMINS)
 
     async def login(
-        self, email: str, password: str, *, ip: str | None, user_agent: str | None
+        self, email: str, password: str, *, who: Actor, user_agent: str | None
     ) -> PasswordLogin[AdminUser]:
-        return await self.passwords.login(email, password, ip=ip, user_agent=user_agent)
+        return await self.passwords.login(email, password, who=who, user_agent=user_agent)
 
     async def set_password(
-        self, raw_token: str, password: str, *, ip: str | None, user_agent: str | None
+        self, raw_token: str, password: str, *, who: Actor, user_agent: str | None
     ) -> PasswordLogin[AdminUser]:
-        return await self.passwords.set_password(raw_token, password, ip=ip, user_agent=user_agent)
+        return await self.passwords.set_password(
+            raw_token, password, who=who, user_agent=user_agent
+        )
 
-    async def forgot_password(self, email: str, *, ip: str | None) -> EmailMessage | None:
-        return await self.passwords.forgot_password(email, ip=ip)
+    async def forgot_password(self, email: str, *, who: Actor) -> EmailMessage | None:
+        return await self.passwords.forgot_password(email, who=who)
 
     async def change_password(
         self,
@@ -56,11 +59,11 @@ class AdminAuthService:
         current_password: str,
         new_password: str,
         *,
-        ip: str | None,
+        who: Actor,
         user_agent: str | None,
     ) -> tuple[PasswordLogin[AdminUser], EmailMessage]:
         return await self.passwords.change_password(
-            admin, current_password, new_password, ip=ip, user_agent=user_agent
+            admin, current_password, new_password, who=who, user_agent=user_agent
         )
 
     async def invite_email(self, admin: AdminUser) -> EmailMessage:

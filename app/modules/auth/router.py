@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from app.common.dependencies import DBSession, RedisClient
 from app.common.http import client_ip, user_agent
 from app.common.schemas import CustomResponse
+from app.modules.audit.service import visitor
 from app.modules.auth.cookies import (
     AUDIENCE_SUBJECT,
     Audience,
@@ -35,7 +36,11 @@ async def refresh(
         raise NotAuthenticatedException()
 
     issued = await sessions.refresh(
-        raw, subject_type, ip=client_ip(request), user_agent=user_agent(request)
+        raw,
+        subject_type,
+        ip=client_ip(request),
+        user_agent=user_agent(request),
+        who=visitor(request),
     )
     set_session_cookies(
         response,
@@ -60,7 +65,7 @@ async def logout(audience: Audience, request: Request, sessions: SessionServiceD
     subject_type = AUDIENCE_SUBJECT[audience]
     raw = request.cookies.get(refresh_cookie_name(subject_type))
     if raw:
-        await sessions.end(raw, subject_type)
+        await sessions.end(raw, subject_type, who=visitor(request))
     # Always succeeds and clears the cookies, even if the session was already gone.
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
     clear_session_cookies(response, subject_type)

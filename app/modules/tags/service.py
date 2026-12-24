@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.common.dependencies import PaginationParams
+from app.modules.audit.service import Actor, record
 from app.modules.scans.models import Visit, VisitStatus
 from app.modules.tags.exceptions import (
     TagInUseException,
@@ -58,7 +59,7 @@ class TagService:
             raise TagNotFoundException()
         return tag
 
-    async def create(self, body: TagCreate) -> Tag:
+    async def create(self, body: TagCreate, who: Actor) -> Tag:
         tag = Tag(name=body.name, slug=_slug(body.name), kind=body.kind)
         try:
             async with self.session.begin_nested():
@@ -67,10 +68,19 @@ class TagService:
         except IntegrityError as exc:
             raise TagNameTakenException() from exc
         await self.session.refresh(tag)
+        await record(
+            self.session,
+            who,
+            "tag.created",
+            "tags",
+            str(tag.id),
+            after={"name": tag.name, "kind": tag.kind},
+        )
         return tag
 
-    async def update(self, tag_id: uuid.UUID, body: TagUpdate) -> Tag:
+    async def update(self, tag_id: uuid.UUID, body: TagUpdate, who: Actor) -> Tag:
         tag = await self.get(tag_id)
+        before = {"name": tag.name, "kind": tag.kind}
         if body.kind is not None and body.kind != tag.kind:
             if await self.repository.is_used(tag.id):
                 raise TagKindLockedException()
@@ -83,18 +93,32 @@ class TagService:
         except IntegrityError as exc:
             raise TagNameTakenException() from exc
         await self.session.refresh(tag)
+        after = {"name": tag.name, "kind": tag.kind}
+        changed = [key for key in after if after[key] != before[key]]
+        if changed:
+            await record(
+                self.session,
+                who,
+                "tag.updated",
+                "tags",
+                str(tag.id),
+                before={key: before[key] for key in changed},
+                after={key: after[key] for key in changed},
+            )
         return tag
 
-    async def delete(self, tag_id: uuid.UUID) -> None:
+    async def delete(self, tag_id: uuid.UUID, who: Actor) -> None:
         """Also takes it off venues' lists. Refused once a customer has picked it."""
         tag = await self.get(tag_id)
         if await self.repository.is_answered(tag.id):
             raise TagInUseException()
+        before = {"name": tag.name, "kind": tag.kind}
         try:
             async with self.session.begin_nested():
                 await self.repository.delete(tag)
         except IntegrityError as exc:  # picked in the moment since the check
             raise TagInUseException() from exc
+        await record(self.session, who, "tag.deleted", "tags", str(tag_id), before=before)
 
     # --- venues -----------------------------------------------------------------------
 

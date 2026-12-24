@@ -19,6 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.clients.email import EmailMessage
 from app.core import rate_limit
 from app.core.logging import get_logger
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor, record, record_and_keep
 from app.modules.auth.emails import normalize_email
 from app.modules.auth.enums import AccountStatus, RevokeReason, SubjectType, TokenType
 from app.modules.auth.exceptions import (
@@ -84,6 +86,9 @@ class PasswordLogin[AccountT: PasswordAccount]:
 
 
 class PasswordAuthService[AccountT: PasswordAccount]:
+    """Every login, failed login and password change is in the audit log. `who` is the request
+    (a visitor before login, the account after); the entry names the account by its id."""
+
     def __init__(self, session: AsyncSession, redis: Redis, kind: AccountKind[AccountT]) -> None:
         self.session = session
         self.redis = redis
@@ -92,10 +97,14 @@ class PasswordAuthService[AccountT: PasswordAccount]:
         self.tokens = OneTimeTokenService(session)
 
     async def login(
-        self, email: str, password: str, *, ip: str | None, user_agent: str | None
+        self, email: str, password: str, *, who: Actor, user_agent: str | None
     ) -> PasswordLogin[AccountT]:
-        """The same error for an unknown email, a wrong password and too many attempts."""
+        """The same error for an unknown email, a wrong password and too many attempts.
+
+        Failed logins are audited (the reason, and the account if the email is one), except
+        while that email is locked out, so a guessing attack can't flood the log."""
         email = normalize_email(email)
+        ip = who.ip
         failures_key = f"rl:login:{self.kind.key}:{email}:{ip or 'unknown'}"
         account_key = f"rl:login:{self.kind.key}:{email}:any"
         if await rate_limit.is_limited(
@@ -111,23 +120,30 @@ class PasswordAuthService[AccountT: PasswordAccount]:
             await verify_dummy_async(password)  # same time as a real check
             await self._count_failure(failures_key)
             await self._count_account_failure(account_key)
+            # Nothing about an unknown email is kept, not even the email.
+            reason = "unknown_account" if account is None else "no_password"
+            await self._failed(who, account, reason)
             raise InvalidCredentialsException()
         if not await verify_password_async(account.password_hash, password):
             await self._count_failure(failures_key)
             await self._count_account_failure(account_key)
+            await self._failed(who, account, "wrong_password")
             raise InvalidCredentialsException()
 
         # Only someone who knows the password learns that the account is switched off.
         if await self.kind.load_active(self.session, account.id) is None:
+            await self._failed(who, account, "account_inactive")
             raise AccountInactiveException()
 
         await rate_limit.reset(self.redis, failures_key)
         if needs_rehash(account.password_hash):
             account.password_hash = await hash_password_async(password)
-        return await self._log_in(account, ip=ip, user_agent=user_agent)
+        login = await self._log_in(account, ip=ip, user_agent=user_agent)
+        await self._record(self._as(who, account), "auth.login", account)
+        return login
 
     async def set_password(
-        self, raw_token: str, password: str, *, ip: str | None, user_agent: str | None
+        self, raw_token: str, password: str, *, who: Actor, user_agent: str | None
     ) -> PasswordLogin[AccountT]:
         """First password or a reset, from an emailed link. Logs in and ends every other
         session, since an old password may be known to someone else."""
@@ -141,17 +157,25 @@ class PasswordAuthService[AccountT: PasswordAccount]:
 
         check_password_policy(password, email=account.email)
         await self._new_password(account, password)
-        if account.status == AccountStatus.INVITED:
+        first_time = account.status == AccountStatus.INVITED
+        if first_time:
             account.status = AccountStatus.ACTIVE
         await self.sessions.end_all(self.kind.subject_of(account), RevokeReason.PASSWORD_CHANGED)
-        return await self._log_in(account, ip=ip, user_agent=user_agent)
+        login = await self._log_in(account, ip=who.ip, user_agent=user_agent)
+        via = "invite" if token.token_type == TokenType.SET_PASSWORD else "reset"
+        after: dict[str, Any] = {"via": via}
+        if first_time:
+            after["status"] = AccountStatus.ACTIVE
+        await self._record(self._as(who, account), "auth.password_set", account, after=after)
+        return login
 
-    async def forgot_password(self, email: str, *, ip: str | None) -> EmailMessage | None:
+    async def forgot_password(self, email: str, *, who: Actor) -> EmailMessage | None:
         """The reset email to send, or None when there is no such active account.
 
         The caller answers the same way in both cases.
         """
         email = normalize_email(email)
+        ip = who.ip
         if not await rate_limit.hit(
             self.redis,
             f"rl:reset:{self.kind.key}:ip:{ip or 'unknown'}",
@@ -172,11 +196,15 @@ class PasswordAuthService[AccountT: PasswordAccount]:
         raw = await self.tokens.issue(
             self.kind.subject_of(account), TokenType.PASSWORD_RESET, ip=ip
         )
+        # Unknown emails are not recorded: there is no account, and the email isn't kept.
+        await self._record(who, "auth.password_reset_requested", account)
         return self.kind.reset_email(account, raw)
 
-    async def verify_current_password(self, account: AccountT, password: str) -> None:
+    async def verify_current_password(
+        self, account: AccountT, password: str, *, who: Actor
+    ) -> None:
         """For changes made while logged in (password, email). 5 wrong tries in 15 minutes
-        block further tries until the window ends."""
+        block further tries until the window ends. Each wrong try is audited."""
         key = f"rl:reauth:{self.kind.key}:{account.id}"
         if await rate_limit.is_limited(self.redis, key, limit=MAX_LOGIN_FAILURES):
             raise AuthRateLimitedException("Too many wrong passwords. Try again in 15 minutes.")
@@ -184,6 +212,7 @@ class PasswordAuthService[AccountT: PasswordAccount]:
             account.password_hash, password
         ):
             await self._count_failure(key)
+            await record_and_keep(self.session, who, "auth.reauth_failed", *self._entity(account))
             raise CurrentPasswordInvalidException()
         await rate_limit.reset(self.redis, key)
 
@@ -193,24 +222,49 @@ class PasswordAuthService[AccountT: PasswordAccount]:
         current_password: str,
         new_password: str,
         *,
-        ip: str | None,
+        who: Actor,
         user_agent: str | None,
     ) -> tuple[PasswordLogin[AccountT], EmailMessage]:
         """Change the password while logged in. Every session ends and this device gets a new
         one, so it stays logged in while other devices are logged out. Returns the new session
         and the "password changed" notice to send."""
-        await self.verify_current_password(account, current_password)
+        await self.verify_current_password(account, current_password, who=who)
         check_password_policy(new_password, email=account.email)
         if current_password == new_password:
             raise PasswordInvalidException("Choose a password different from the current one.")
         await self._new_password(account, new_password)
         await self.sessions.end_all(self.kind.subject_of(account), RevokeReason.PASSWORD_CHANGED)
-        login = await self._log_in(account, ip=ip, user_agent=user_agent)
+        login = await self._log_in(account, ip=who.ip, user_agent=user_agent)
+        await self._record(who, "auth.password_changed", account)
         return login, self.kind.changed_email(account)
 
     async def issue_set_password_token(self, account: AccountT) -> str:
         """Raw token for a "set your password" link (new venue, new admin)."""
         return await self.tokens.issue(self.kind.subject_of(account), TokenType.SET_PASSWORD)
+
+    def _entity(self, account: AccountT | None) -> tuple[str, str | None]:
+        """The audit entry's record: the account's table and id."""
+        table: str = self.kind.model.__tablename__  # type: ignore[attr-defined]
+        return table, str(account.id) if account is not None else None
+
+    def _as(self, who: Actor, account: AccountT) -> Actor:
+        return who.acting_as(ActorType(self.kind.subject_type.value), account.id)
+
+    async def _record(
+        self,
+        who: Actor,
+        action: str,
+        account: AccountT,
+        *,
+        after: dict[str, Any] | None = None,
+    ) -> None:
+        await record(self.session, who, action, *self._entity(account), after=after)
+
+    async def _failed(self, who: Actor, account: AccountT | None, reason: str) -> None:
+        """A failed login, kept although the request fails."""
+        await record_and_keep(
+            self.session, who, "auth.login_failed", *self._entity(account), after={"reason": reason}
+        )
 
     async def _by_email(self, email: str) -> AccountT | None:
         model: Any = self.kind.model

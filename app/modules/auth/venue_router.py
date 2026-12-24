@@ -9,6 +9,8 @@ from app.common.dependencies import DBSession, RedisClient
 from app.common.http import client_ip, user_agent
 from app.common.schemas import CustomResponse
 from app.jobs.email import EmailQueue, get_email_queue
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor, visitor
 from app.modules.auth.cookies import set_session_cookies
 from app.modules.auth.dependencies import CurrentVenueMember
 from app.modules.auth.enums import SubjectType
@@ -69,7 +71,7 @@ async def login(
     body: LoginIn, request: Request, response: Response, auth: VenueAuthServiceDep
 ) -> CustomResponse[VenueMeOut]:
     logged_in = await auth.login(
-        body.email, body.password, ip=client_ip(request), user_agent=user_agent(request)
+        body.email, body.password, who=visitor(request), user_agent=user_agent(request)
     )
     _set_cookies(response, logged_in)
     return CustomResponse(
@@ -86,7 +88,7 @@ async def set_password(
     body: SetPasswordIn, request: Request, response: Response, auth: VenueAuthServiceDep
 ) -> CustomResponse[VenueMeOut]:
     logged_in = await auth.set_password(
-        body.token, body.password, ip=client_ip(request), user_agent=user_agent(request)
+        body.token, body.password, who=visitor(request), user_agent=user_agent(request)
     )
     _set_cookies(response, logged_in)
     return CustomResponse(
@@ -111,7 +113,7 @@ async def forgot_password(
     ip = client_ip(request)
     if not await turnstile.verify(body.turnstile_token, ip=ip):
         raise CaptchaFailedException()
-    message = await auth.forgot_password(body.email, ip=ip)
+    message = await auth.forgot_password(body.email, who=visitor(request))
     if message is not None:
         background.add_task(emails.enqueue, message)
     return CustomResponse(
@@ -146,7 +148,7 @@ async def change_password(
         member,
         body.current_password,
         body.new_password,
-        ip=client_ip(request),
+        who=actor(request, ActorType.VENUE_MEMBER, member.id),
         user_agent=user_agent(request),
     )
     _set_cookies(response, logged_in)
@@ -172,7 +174,10 @@ async def send_email_change_code(
     emails: EmailQueueDep,
 ) -> CustomResponse[None]:
     message = await auth.request_email_change(
-        member, body.new_email, body.current_password, ip=client_ip(request)
+        member,
+        body.new_email,
+        body.current_password,
+        who=actor(request, ActorType.VENUE_MEMBER, member.id),
     )
     if message is not None:
         background.add_task(emails.enqueue, message)
@@ -187,11 +192,14 @@ async def send_email_change_code(
 async def verify_email_change(
     body: EmailCodeIn,
     member: CurrentVenueMember,
+    request: Request,
     background: BackgroundTasks,
     auth: VenueAuthServiceDep,
     emails: EmailQueueDep,
 ) -> CustomResponse[VenueMeOut]:
-    notice = await auth.confirm_email_change(member, body.code)
+    notice = await auth.confirm_email_change(
+        member, body.code, who=actor(request, ActorType.VENUE_MEMBER, member.id)
+    )
     background.add_task(emails.enqueue, notice)
     return CustomResponse(
         message="Login email changed.", data=_me(member, await auth.venue_of(member))

@@ -507,6 +507,39 @@ seconds with every message handled and no over-counting. For real traffic, raise
 and `DB_MAX_OVERFLOW` (and use the database's pooler, `DB_USE_POOLER=true`), and run on a
 plan that doesn't sleep.
 
+## Audit log
+
+`audit_logs` keeps who did what, to which record, when and from where (IP address and request
+id), for admins, venues and customers (team decision, 25 Dec 2026). The app's database role can
+only add and read rows, never change or delete them. The table is split by month.
+
+- **Writing:** routers build an `Actor` (`actor(request, ActorType.ADMIN, admin.id)`, or
+  `visitor(request)` before a login) and services call `record()` after the change, in the same
+  transaction: if the change fails, its entry goes too. A failed login or a wrong current
+  password is the exception: `record_and_keep()` commits it before the error.
+- **What it holds:** the changed fields only (`before`, `after`), and the record by its public
+  code (`VEN-`, `APP-`, `CLM-`, `RWD-`...). Accounts (`users`, `venue_members`, `admin_users`) are
+  stored by id, since handles and emails change; a venue's Notch is `visits`,
+  `<venue code>/<notch number>`.
+- **Never in it:** phone numbers, emails, names of customers, passwords, tokens, codes or secrets.
+  `clean()` drops keys like `phone`, `email`, `password`, `token`, `otp`, `secret` and a bare
+  `code` even if a caller passes them, and logs the key's name.
+- **Not recorded:** plain page views (only sensitive ones, such as opening a claim's bill photo),
+  scans and Notchs (they have their own tables), routine session refreshes, and failed logins
+  while that email is already locked out.
+- **Recorded so far:** admin and venue logins, failed logins (with the reason), passwords set,
+  changed and reset, wrong current passwords, logouts, a stolen session reused, venue email
+  changes; every admin action (applications, venue status and location, removing a Notch,
+  claims and bill photos, blocking and deleting customers, the admin team, tags, rewards, the
+  test tools). Venue and customer actions follow.
+- **Keeping:** 2 years. The app can't delete rows; removing old months (and adding the months
+  after December 2027) is a job still to build. Later rows go to the default part of the table
+  until then, so nothing is lost.
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /admin/audit-logs` | Admins (not reviewers) | Newest first, paginated. Filters: `actor_type`; `actor` (an `ADM-` code, a `VEN-` code for that venue's logins and counter phone, or a customer's `@handle`); `about` (any public code, or a `@handle`; a `VEN-` code also finds its Notchs and its logins); `action` (exact, or a group ending in a dot, e.g. `auth.`); `since` and `until` (default: the last 30 days, at most a year apart, else `422 audit.range_invalid`). An unknown `actor` or `about` finds nothing. People are shown by code, handle or venue (`actor.ref`, `actor.name`, `entity_ref`), never by internal id |
+
 ## Customer profile (passport)
 
 Logged-in customers (`nx_user_*` cookies) only, and only their own data.
@@ -692,7 +725,7 @@ Rules (team decisions, 21 Dec 2026):
 - **Venues never see who a customer is**: rewards responses carry totals only, and a claim shows
   a guest number (as in venue insights), the visit number there, "customer since" and the balance
   before and after, fixed when it was claimed.
-- Every venue and team change is written to `audit_logs` (`app/modules/audit/service.py`).
+- Every venue and team change is written to `audit_logs` (see "Audit log").
 - WhatsApp: only the free reply to a customer's own scan may say a reward is ready: when that
   Notch takes their points there past a reward that is on, at a place that is live with rewards
   on, the reply names it once (not again at later visits), above the login link. Customers who

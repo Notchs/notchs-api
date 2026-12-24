@@ -31,7 +31,7 @@ from app.common.dependencies import PaginationParams
 from app.common.time import IST, ist_date
 from app.core.config import settings
 from app.core.logging import get_logger
-from app.modules.admin_users.models import AdminUser
+from app.modules.audit.service import Actor, record
 from app.modules.claims.exceptions import (
     ClaimAlreadyNotchedException,
     ClaimCannotApproveException,
@@ -264,7 +264,8 @@ class ClaimService:
             raise ClaimNotFoundException()
         return (await self._admin_out([row]))[0]
 
-    async def photo(self, claim_code: str, now: datetime | None = None) -> Media:
+    async def photo(self, claim_code: str, who: Actor, now: datetime | None = None) -> Media:
+        """The bill photo. A customer's bill is personal: every view that shows it is audited."""
         now = now or datetime.now(UTC)
         row = await self.repository.admin_row(claim_code)
         if row is None:
@@ -275,7 +276,7 @@ class ClaimService:
         if now - claim.photo_received_at > PHOTO_KEPT_FOR:
             raise ClaimPhotoUnavailableException()
         try:
-            return await self.fetch_media(claim.photo_media_id)
+            media = await self.fetch_media(claim.photo_media_id)
         except WhatsAppMediaError as exc:
             logger.warning("Claim %s: photo fetch failed (%s)", claim.claim_code, exc.code)
             if exc.code == "gone":
@@ -285,9 +286,11 @@ class ClaimService:
                     "Photos can't be fetched while WhatsApp is in dry-run mode."
                 ) from None
             raise ClaimPhotoFetchFailedException() from None
+        await record(self.session, who, "claim.photo_viewed", "visit_claims", claim.claim_code)
+        return media
 
     async def approve(
-        self, claim_code: str, admin: AdminUser, client: WhatsAppClient, now: datetime | None = None
+        self, claim_code: str, who: Actor, client: WhatsAppClient, now: datetime | None = None
     ) -> ClaimDecisionOut:
         now = now or datetime.now(UTC)
         claim = await self._lock_in_review(claim_code)
@@ -329,10 +332,23 @@ class ClaimService:
         )
         claim.status = ClaimStatus.APPROVED
         claim.visit_id = visit.id
-        claim.reviewed_by_admin_id = admin.id
+        claim.reviewed_by_admin_id = who.id
         claim.reviewed_at = now
+        await record(
+            self.session,
+            who,
+            "claim.approved",
+            "visit_claims",
+            claim.claim_code,
+            before={"status": ClaimStatus.IN_REVIEW},
+            after={
+                "status": claim.status,
+                "notch": f"{venue.venue_code}/{visit.notch_no}",
+                "points": points,
+            },
+        )
         await self.session.commit()
-        logger.info("Claim %s approved by admin %s", claim.claim_code, admin.admin_user_code)
+        logger.info("Claim %s approved by admin %s", claim.claim_code, who.id)
 
         try:
             await LeaderboardService(self.redis).sync_user(self.session, user.id)
@@ -350,7 +366,7 @@ class ClaimService:
     async def reject(
         self,
         claim_code: str,
-        admin: AdminUser,
+        who: Actor,
         reason: str,
         client: WhatsAppClient,
         now: datetime | None = None,
@@ -362,10 +378,19 @@ class ClaimService:
         claim.status = ClaimStatus.REJECTED
         claim.reject_code = code
         claim.reject_reason = reason
-        claim.reviewed_by_admin_id = admin.id
+        claim.reviewed_by_admin_id = who.id
         claim.reviewed_at = now
+        await record(
+            self.session,
+            who,
+            "claim.rejected",
+            "visit_claims",
+            claim.claim_code,
+            before={"status": ClaimStatus.IN_REVIEW},
+            after={"status": claim.status, "reject_code": code, "reject_reason": reason},
+        )
         await self.session.commit()
-        logger.info("Claim %s rejected by admin %s", claim.claim_code, admin.admin_user_code)
+        logger.info("Claim %s rejected by admin %s", claim.claim_code, who.id)
 
         user = await self.session.get(User, claim.user_id)
         venue = await self.session.get(Venue, claim.venue_id)
