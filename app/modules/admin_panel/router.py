@@ -12,6 +12,7 @@ from app.common.schemas import CustomResponse, PaginatedResponse
 from app.modules.admin_panel.schemas import (
     AdminCustomerRow,
     AdminNotchRow,
+    AdminVenueDetailOut,
     AdminVenueRow,
     CustomerDeleteIn,
     CustomerStatusIn,
@@ -34,6 +35,7 @@ from app.modules.auth.dependencies import CurrentAdmin, CurrentFullAdmin
 from app.modules.scans.models import VisitStatus
 from app.modules.users.models import UserStatus
 from app.modules.venues.models import VenueStatus
+from app.modules.venues.schemas import VenueProfileUpdate
 
 router = APIRouter(prefix="/admin", tags=["Admin panel"])
 
@@ -66,6 +68,33 @@ async def venues(
     q: Search = None,
 ) -> CustomResponse[PaginatedResponse[AdminVenueRow]]:
     return CustomResponse(message="OK", data=await panel.venues(pagination, status=status, q=q))
+
+
+@router.get(
+    "/venues/{venue_code}",
+    response_model=CustomResponse[AdminVenueDetailOut],
+    summary="Everything about one venue: profile, status, counter phone, logins and Notch counts",
+)
+async def venue_detail(
+    venue_code: VenueCode, _: CurrentAdmin, panel: PanelDep
+) -> CustomResponse[AdminVenueDetailOut]:
+    return CustomResponse(message="OK", data=await panel.venue_detail(venue_code))
+
+
+@router.patch(
+    "/venues/{venue_code}",
+    response_model=CustomResponse[AdminVenueDetailOut],
+    summary="Fix a venue's details: the fields the venue edits itself (never its kind of place)",
+)
+async def update_venue(
+    venue_code: VenueCode,
+    body: VenueProfileUpdate,
+    request: Request,
+    admin: CurrentFullAdmin,
+    panel: PanelDep,
+) -> CustomResponse[AdminVenueDetailOut]:
+    who = actor(request, ActorType.ADMIN, admin.id)
+    return CustomResponse(message="Saved.", data=await panel.update_venue(who, venue_code, body))
 
 
 @router.patch(
