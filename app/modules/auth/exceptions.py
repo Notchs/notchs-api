@@ -69,6 +69,13 @@ class AdminRoleRequiredException(ForbiddenException):
     message = "Only admins can do this."
 
 
+class VenuePermissionDeniedException(ForbiddenException):
+    """The venue login's role doesn't have this tick (venues/permissions.py)."""
+
+    error_code = "venue.permission_denied"
+    message = "Your login can't do this. Contact Notchs support if you need it."
+
+
 class AdminPermissionDeniedException(ForbiddenException):
     """The admin's role doesn't have this tick (admin_users/permissions.py)."""
 

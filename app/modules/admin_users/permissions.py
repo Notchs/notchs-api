@@ -13,15 +13,12 @@ management, so nobody else can ever hand out access.
 """
 
 from collections.abc import Iterable
-from dataclasses import dataclass
 from enum import StrEnum
 
+from app.common.permissions import Action, ModuleInfo, all_keys
+from app.common.permissions import with_view as _with_view
 
-class Action(StrEnum):
-    VIEW = "view"
-    CREATE = "create"
-    EDIT = "edit"
-    DELETE = "delete"
+__all__ = ["ALL", "MODULES", "Action", "Module", "ModuleInfo", "key", "known", "with_view"]
 
 
 class Module(StrEnum):
@@ -34,14 +31,6 @@ class Module(StrEnum):
     REWARDS = "rewards"
     TAGS = "tags"
     AUDIT_LOG = "audit_log"
-
-
-@dataclass(frozen=True)
-class ModuleInfo:
-    label: str
-    # What each action allows, in the order the grid shows them. Actions not here don't exist
-    # for the module (a greyed-out box).
-    actions: dict[Action, str]
 
 
 MODULES: dict[Module, ModuleInfo] = {
@@ -115,9 +104,7 @@ def key(module: Module, action: Action) -> str:
     return f"{module.value}.{action.value}"
 
 
-ALL: frozenset[str] = frozenset(
-    key(module, action) for module, info in MODULES.items() for action in info.actions
-)
+ALL: frozenset[str] = all_keys(MODULES)
 
 
 def known(keys: Iterable[str]) -> frozenset[str]:
@@ -127,6 +114,4 @@ def known(keys: Iterable[str]) -> frozenset[str]:
 
 def with_view(keys: Iterable[str]) -> frozenset[str]:
     """Create, edit or delete on a module also allows seeing it."""
-    keys = frozenset(keys)
-    views = {f"{k.split('.', 1)[0]}.{Action.VIEW.value}" for k in keys}
-    return keys | (views & ALL)
+    return _with_view(keys, ALL)

@@ -58,6 +58,8 @@ class PermissionModuleOut(BaseSchema):
     module: str
     label: str
     actions: list[PermissionActionOut]
+    # Shown ticked and greyed out, never saved: e.g. a venue's Account (login, password).
+    always_on: bool = False
 
 
 class AdminRoleOut(BaseSchema):

@@ -409,6 +409,41 @@ what the API checks now.
 | `GET /admin/roles/{ROL-code}` | Admin role | One role. `404 admin_roles.not_found` |
 | `PUT /admin/roles/{ROL-code}/permissions` | Admin role | `{permissions: [...]}`, the full list after saving. Create, edit or delete also ticks the module's view. `409 admin_roles.locked` for Admin, `422 admin_roles.permission_unknown` for a key not in the list. Audited as `admin_role.permissions_changed` with the ticks before and after |
 
+### Venue roles (permissions)
+
+Team decision, 25 Dec 2026. The same Roles editor has a **Venue** group: the Admin role ticks what
+a venue login may do on the venue site, module by module. One role covers **every venue at once**;
+today that is **Venue owner** (every venue has one login, its owner). Venue manager comes in
+Phase 2.
+
+- Venue owner starts with every tick (migration 0018), so no venue loses anything.
+- **Account** (`GET /venue/me`, change password, change email) is always allowed and never a tick,
+  so a venue can always reach its own login. It is in the grid as a greyed-out row
+  (`always_on: true`).
+- Every other venue endpoint checks its tick: without it, `403 venue.permission_denied`. A saved
+  change works from each venue's next click. `GET /venue/me` sends `permissions`.
+- Whatever is ticked, a venue only ever sees and changes its own place.
+- **Modules live in one list**, `app/modules/venues/permissions.py`, sent by
+  `GET /admin/venue-permissions`; the website draws the grid from it. Give each new venue endpoint
+  `dependencies=[venue_allow(VenueModule.X, Action.Y)]`, and the owner its ticks in a migration;
+  `tests/modules/admin_users/test_route_guards.py` fails for a venue endpoint without one.
+
+| Module | view | create | edit | delete |
+|---|---|---|---|---|
+| `insights` | overview, scans, guests | | | |
+| `profile` | `GET /venue/profile` | | `PATCH /venue/profile` | |
+| `billing` | `GET /venue/billing` | | | |
+| `menu_tags` | `GET /venue/tags`, `/venue/items` | | `PUT /venue/tags`, `/venue/items` | |
+| `counter_phone` | `GET /venue/counter` | pairing link | rename | remove |
+| `rewards` | `GET /venue/rewards` | suggest a reward, ask for rewards access | resend a turned-down reward, switch one on or off | |
+| `redemptions` | today's claimed rewards | | check a code, give, refuse | |
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /admin/venue-permissions` | Admin role | The venue grid's rows (same shape as `GET /admin/permissions`), then Account with `always_on: true` |
+| `GET /admin/venue-roles` | Admin role | `[{role: "owner", name: "Venue owner", member_count, permissions}]`. `member_count` counts venue logins that aren't turned off |
+| `PUT /admin/venue-roles/{role}/permissions` | Admin role | `{permissions: [...]}`, the full list; changes every venue. Create, edit or delete also ticks the module's view. `404 venue_roles.not_found` for any role but `owner`, `422 venue_roles.permission_unknown`. Audited as `venue_role.permissions_changed` with the ticks before and after |
+
 ## Command-line tasks
 
 ```bash
@@ -594,7 +629,7 @@ only add and read rows, never change or delete them. The table is split by month
   used, a bad or blocked link (kept), profile edits by field name only, the photo, leaderboard
   visibility, phone change started, done or refused, deleting their own account (`by: self`;
   support deletions say `by: support`), starting a claim and sending its bill photo, adding who
-  invited them). Admins helping a venue owner log in (`venue_member.link_sent`, `.email_changed`, `.signed_out`, `.unblocked`) and automatic logouts (`auth.session_expired`, actor `system`, reason `idle` or `max_age`). Messages from WhatsApp have no IP address. Team roles: ticks saved in the Roles editor (`admin_role.permissions_changed`), and roles made, renamed or deleted with the script (`admin_role.created`, `.renamed`, `.deleted`, actor `system`); a person's role change (`admin.updated`) names the role. Admins made with `python -m app.cli`
+  invited them). Admins helping a venue owner log in (`venue_member.link_sent`, `.email_changed`, `.signed_out`, `.unblocked`) and automatic logouts (`auth.session_expired`, actor `system`, reason `idle` or `max_age`). Messages from WhatsApp have no IP address. Team roles: ticks saved in the Roles editor (`admin_role.permissions_changed`), and roles made, renamed or deleted with the script (`admin_role.created`, `.renamed`, `.deleted`, actor `system`); a person's role change (`admin.updated`) names the role. Venue role ticks saved in the Roles editor (`venue_role.permissions_changed`, about `owner`). Admins made with `python -m app.cli`
   or from `FIRST_ADMIN_*` at startup are recorded with the actor `system`.
 - **Keeping:** 2 years. The app can't delete rows; removing old months (and adding the months
   after December 2027) is a job still to build. Later rows go to the default part of the table

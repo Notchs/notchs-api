@@ -7,15 +7,17 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.common.dependencies import DBSession, Pagination
+from app.common.permissions import Action
 from app.common.schemas import CustomResponse, PaginatedResponse
-from app.modules.admin_users.permissions import Action, Module
+from app.modules.admin_users.permissions import Module
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import actor
-from app.modules.auth.dependencies import CurrentAdmin, CurrentVenueMember, allow
+from app.modules.auth.dependencies import CurrentAdmin, CurrentVenueMember, allow, venue_allow
 from app.modules.tags.models import TagKind
 from app.modules.tags.repository import TagRepository
 from app.modules.tags.schemas import TagCreate, TagOut, TagUpdate, VenueItemsIn, VenueTagsIn
 from app.modules.tags.service import TagService
+from app.modules.venues.permissions import VenueModule
 
 admin_router = APIRouter(prefix="/admin/tags", tags=["Admin: tags"])
 venue_router = APIRouter(prefix="/venue", tags=["Venue tags"])
@@ -108,7 +110,12 @@ async def delete_tag(
 # --- venues -----------------------------------------------------------------------------------
 
 
-@venue_router.get("/tags", response_model=CustomResponse[list[TagOut]], summary="What the place is")
+@venue_router.get(
+    "/tags",
+    dependencies=[venue_allow(VenueModule.MENU_TAGS, Action.VIEW)],
+    response_model=CustomResponse[list[TagOut]],
+    summary="What the place is",
+)
 async def get_venue_tags(
     member: CurrentVenueMember, session: DBSession
 ) -> CustomResponse[list[TagOut]]:
@@ -117,7 +124,10 @@ async def get_venue_tags(
 
 
 @venue_router.put(
-    "/tags", response_model=CustomResponse[list[TagOut]], summary="Replace the venue's tags (max 5)"
+    "/tags",
+    dependencies=[venue_allow(VenueModule.MENU_TAGS, Action.EDIT)],
+    response_model=CustomResponse[list[TagOut]],
+    summary="Replace the venue's tags (max 5)",
 )
 async def set_venue_tags(
     body: VenueTagsIn, request: Request, member: CurrentVenueMember, service: TagServiceDep
@@ -128,7 +138,10 @@ async def set_venue_tags(
 
 
 @venue_router.get(
-    "/items", response_model=CustomResponse[list[TagOut]], summary="The 'What did you try?' menu"
+    "/items",
+    dependencies=[venue_allow(VenueModule.MENU_TAGS, Action.VIEW)],
+    response_model=CustomResponse[list[TagOut]],
+    summary="The 'What did you try?' menu",
 )
 async def get_venue_items(
     member: CurrentVenueMember, session: DBSession
@@ -139,6 +152,7 @@ async def get_venue_items(
 
 @venue_router.put(
     "/items",
+    dependencies=[venue_allow(VenueModule.MENU_TAGS, Action.EDIT)],
     response_model=CustomResponse[list[TagOut]],
     summary="Replace the menu, in order (max 10)",
 )

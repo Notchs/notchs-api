@@ -10,8 +10,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Request, Response, status
 
 from app.common.dependencies import DBSession, Pagination, RedisClient
+from app.common.permissions import Action
 from app.common.schemas import CustomResponse, PaginatedResponse
-from app.modules.admin_users.permissions import Action, Module
+from app.modules.admin_users.permissions import Module
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import actor
 from app.modules.auth.dependencies import (
@@ -19,6 +20,7 @@ from app.modules.auth.dependencies import (
     CurrentUser,
     CurrentVenueMember,
     allow,
+    venue_allow,
 )
 from app.modules.rewards.customer import CustomerRewardsService
 from app.modules.rewards.models import RewardStatus
@@ -44,6 +46,7 @@ from app.modules.rewards.schemas import (
     VenueRewardsSwitchIn,
 )
 from app.modules.rewards.service import RewardService, reward_out
+from app.modules.venues.permissions import VenueModule
 
 venue_router = APIRouter(prefix="/venue/rewards", tags=["Venue rewards"])
 counter_router = APIRouter(prefix="/venue/redemptions", tags=["Venue rewards"])
@@ -81,6 +84,7 @@ CustomerRewardsDep = Annotated[CustomerRewardsService, Depends(get_customer_rewa
 
 @venue_router.get(
     "",
+    dependencies=[venue_allow(VenueModule.REWARDS, Action.VIEW)],
     response_model=CustomResponse[VenueRewardsOut],
     summary="Rewards on or off, the rules, this month's numbers and the venue's rewards",
 )
@@ -92,6 +96,7 @@ async def venue_rewards(
 
 @venue_router.post(
     "",
+    dependencies=[venue_allow(VenueModule.REWARDS, Action.CREATE)],
     status_code=status.HTTP_201_CREATED,
     response_model=CustomResponse[RewardOut],
     summary="Suggest a reward; it waits for the Notchs team's approval",
@@ -106,6 +111,7 @@ async def suggest_reward(
 
 @venue_router.post(
     "/{reward_code}/send-again",
+    dependencies=[venue_allow(VenueModule.REWARDS, Action.EDIT)],
     response_model=CustomResponse[RewardOut],
     summary="Edit a turned-down reward and send it for approval again",
 )
@@ -123,6 +129,7 @@ async def send_reward_again(
 
 @venue_router.patch(
     "/{reward_code}",
+    dependencies=[venue_allow(VenueModule.REWARDS, Action.EDIT)],
     response_model=CustomResponse[RewardOut],
     summary="Switch an approved reward on or off",
 )
@@ -140,6 +147,7 @@ async def switch_reward(
 
 @venue_router.post(
     "/access-request",
+    dependencies=[venue_allow(VenueModule.REWARDS, Action.CREATE)],
     response_model=CustomResponse[AccessRequestOut],
     summary="Ask the Notchs team for rewards (early access)",
 )
@@ -156,6 +164,7 @@ async def request_rewards(
 
 @counter_router.get(
     "",
+    dependencies=[venue_allow(VenueModule.REDEMPTIONS, Action.VIEW)],
     response_model=CustomResponse[VenueRedemptionsOut],
     summary="Today's claimed rewards, newest first, and how many codes are waiting",
 )
@@ -167,6 +176,7 @@ async def todays_redemptions(
 
 @counter_router.post(
     "/check",
+    dependencies=[venue_allow(VenueModule.REDEMPTIONS, Action.EDIT)],
     response_model=CustomResponse[CodeCheckOut],
     summary="Check a customer's 4-digit code: valid, expired or unknown (this place only)",
 )
@@ -178,6 +188,7 @@ async def check_code(
 
 @counter_router.post(
     "/{redemption_code}/give",
+    dependencies=[venue_allow(VenueModule.REDEMPTIONS, Action.EDIT)],
     response_model=CustomResponse[RedemptionOut],
     summary="Hand the reward over: the locked points are spent",
 )
@@ -194,6 +205,7 @@ async def give_reward(
 
 @counter_router.post(
     "/{redemption_code}/reject",
+    dependencies=[venue_allow(VenueModule.REDEMPTIONS, Action.EDIT)],
     response_model=CustomResponse[RedemptionOut],
     summary="Refuse the reward, with a reason: the points go back to the customer",
 )

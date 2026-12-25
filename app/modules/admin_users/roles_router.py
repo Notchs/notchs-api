@@ -5,7 +5,11 @@
     GET /admin/roles/{ROL-code}             one role
     PUT /admin/roles/{ROL-code}/permissions save a role's ticks
 
-Roles are made, renamed and deleted only with the script (`python -m app.cli create-role`,
+    GET /admin/venue-permissions                  the venue site's modules: the venue grid
+    GET /admin/venue-roles                        venue roles (today: Venue owner) and their ticks
+    PUT /admin/venue-roles/{role}/permissions     save a venue role's ticks (every venue at once)
+
+Team roles are made, renamed and deleted only with the script (`python -m app.cli create-role`,
 `rename-role`, `delete-role`): there is no endpoint for it (team decision, 25 Dec 2026).
 """
 
@@ -20,6 +24,8 @@ from app.modules.admin_users.schemas import AdminRoleOut, PermissionModuleOut, R
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import actor
 from app.modules.auth.dependencies import CurrentFullAdmin
+from app.modules.venues.roles import VenueRoleService, venue_permission_modules
+from app.modules.venues.schemas import VenueRoleOut
 
 router = APIRouter(prefix="/admin", tags=["Admin: roles"])
 
@@ -73,3 +79,50 @@ async def set_role_permissions(
     who = actor(request, ActorType.ADMIN, admin.id)
     role = await roles.set_permissions(role_code, body.permissions, who=who)
     return CustomResponse(message="Saved.", data=role)
+
+
+# --- venue roles (venues/roles.py): the same editor, the "Venue" group ------------------------
+
+
+def get_venue_role_service(session: DBSession) -> VenueRoleService:
+    return VenueRoleService(session)
+
+
+VenueRolesDep = Annotated[VenueRoleService, Depends(get_venue_role_service)]
+
+
+@router.get(
+    "/venue-permissions",
+    response_model=CustomResponse[list[PermissionModuleOut]],
+    summary="The venue site's modules and their actions: the Roles editor grid for venue roles",
+)
+async def venue_permissions(_: CurrentFullAdmin) -> CustomResponse[list[PermissionModuleOut]]:
+    return CustomResponse(message="OK", data=venue_permission_modules())
+
+
+@router.get(
+    "/venue-roles",
+    response_model=CustomResponse[list[VenueRoleOut]],
+    summary="Venue roles (today: Venue owner) with their ticks",
+)
+async def list_venue_roles(
+    _: CurrentFullAdmin, roles: VenueRolesDep
+) -> CustomResponse[list[VenueRoleOut]]:
+    return CustomResponse(message="OK", data=await roles.list())
+
+
+@router.put(
+    "/venue-roles/{role}/permissions",
+    response_model=CustomResponse[VenueRoleOut],
+    summary="Save a venue role's ticks (the full list): changes every venue from its next click",
+)
+async def set_venue_role_permissions(
+    role: Annotated[str, Path(pattern=r"^[a-z]{3,20}$")],
+    body: RolePermissionsIn,
+    request: Request,
+    admin: CurrentFullAdmin,
+    roles: VenueRolesDep,
+) -> CustomResponse[VenueRoleOut]:
+    who = actor(request, ActorType.ADMIN, admin.id)
+    saved = await roles.set_permissions(role, body.permissions, who=who)
+    return CustomResponse(message="Saved.", data=saved)
