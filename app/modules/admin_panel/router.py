@@ -3,12 +3,13 @@ Notchs needs any admin; status changes need the `admin` role."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request
 
 from app.clients.email import EmailClient, get_email_client
 from app.clients.google_maps import GoogleMapsClient, get_google_maps_client
 from app.common.dependencies import DBSession, Pagination, RedisClient
 from app.common.schemas import CustomResponse, PaginatedResponse
+from app.jobs.email import EmailQueue, get_email_queue
 from app.modules.admin_panel.schemas import (
     AdminCustomerRow,
     AdminNotchRow,
@@ -20,7 +21,9 @@ from app.modules.admin_panel.schemas import (
     RevokeIn,
     VenueLocationIn,
     VenueLocationOut,
+    VenueLoginEmailIn,
     VenueStatusIn,
+    VenueUnblockOut,
 )
 from app.modules.admin_panel.service import AdminPanelService
 from app.modules.admin_panel.system import (
@@ -29,6 +32,7 @@ from app.modules.admin_panel.system import (
     send_test_email,
     system_status,
 )
+from app.modules.admin_panel.venue_logins import VenueLoginHelpService
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import actor
 from app.modules.auth.dependencies import CurrentAdmin, CurrentFullAdmin
@@ -48,6 +52,14 @@ def get_admin_panel_service(session: DBSession, redis: RedisClient) -> AdminPane
 
 
 PanelDep = Annotated[AdminPanelService, Depends(get_admin_panel_service)]
+
+
+def get_venue_login_help(session: DBSession, redis: RedisClient) -> VenueLoginHelpService:
+    return VenueLoginHelpService(session, redis)
+
+
+LoginHelpDep = Annotated[VenueLoginHelpService, Depends(get_venue_login_help)]
+EmailQueueDep = Annotated[EmailQueue, Depends(get_email_queue)]
 
 
 @router.get("/overview", response_model=CustomResponse[OverviewOut], summary="Real totals")
@@ -95,6 +107,74 @@ async def update_venue(
 ) -> CustomResponse[AdminVenueDetailOut]:
     who = actor(request, ActorType.ADMIN, admin.id)
     return CustomResponse(message="Saved.", data=await panel.update_venue(who, venue_code, body))
+
+
+# --- helping the owner get in (admin_panel/venue_logins.py) -----------------------------------
+
+
+@router.post(
+    "/venues/{venue_code}/owner/send-link",
+    response_model=CustomResponse[None],
+    summary="Email the owner a new set-password link (older links stop working)",
+)
+async def send_owner_link(
+    venue_code: VenueCode,
+    request: Request,
+    admin: CurrentFullAdmin,
+    help_: LoginHelpDep,
+    background: BackgroundTasks,
+    emails: EmailQueueDep,
+) -> CustomResponse[None]:
+    message = await help_.send_link(actor(request, ActorType.ADMIN, admin.id), venue_code)
+    background.add_task(emails.enqueue, message)  # after the request is saved
+    return CustomResponse(message="Sent. The link works once.")
+
+
+@router.put(
+    "/venues/{venue_code}/owner/email",
+    response_model=CustomResponse[None],
+    summary="Fix the owner's email; their password is cleared and the new address gets a link",
+)
+async def change_owner_email(
+    venue_code: VenueCode,
+    body: VenueLoginEmailIn,
+    request: Request,
+    admin: CurrentFullAdmin,
+    help_: LoginHelpDep,
+    background: BackgroundTasks,
+    emails: EmailQueueDep,
+) -> CustomResponse[None]:
+    who = actor(request, ActorType.ADMIN, admin.id)
+    message = await help_.change_email(who, venue_code, body.email)
+    background.add_task(emails.enqueue, message)
+    return CustomResponse(message="Saved. The new address will get a link to set a password.")
+
+
+@router.post(
+    "/venues/{venue_code}/owner/sign-out",
+    response_model=CustomResponse[None],
+    summary="Log the owner out on every phone and computer",
+)
+async def sign_owner_out(
+    venue_code: VenueCode, request: Request, admin: CurrentFullAdmin, help_: LoginHelpDep
+) -> CustomResponse[None]:
+    await help_.sign_out(actor(request, ActorType.ADMIN, admin.id), venue_code)
+    return CustomResponse(message="Logged out everywhere.")
+
+
+@router.post(
+    "/venues/{venue_code}/owner/unblock",
+    response_model=CustomResponse[VenueUnblockOut],
+    summary="Let the owner try their password again now, after too many wrong tries",
+)
+async def unblock_owner(
+    venue_code: VenueCode, request: Request, admin: CurrentFullAdmin, help_: LoginHelpDep
+) -> CustomResponse[VenueUnblockOut]:
+    was_blocked = await help_.unblock(actor(request, ActorType.ADMIN, admin.id), venue_code)
+    return CustomResponse(
+        message="Unblocked." if was_blocked else "Nothing to unblock.",
+        data=VenueUnblockOut(was_blocked=was_blocked),
+    )
 
 
 @router.patch(

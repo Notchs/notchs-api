@@ -2,7 +2,6 @@ from datetime import timedelta
 
 import pytest
 
-from app.core.config import settings
 from app.modules.auth.emails import is_disposable, normalize_email
 from app.modules.auth.enums import TokenType
 from app.modules.auth.tokens import hash_token, lifetime, new_token
@@ -30,7 +29,6 @@ def test_hash_is_sha256_hex_and_stable() -> None:
         (TokenType.DEVICE_PAIRING, timedelta(minutes=10)),
         (TokenType.SET_PASSWORD, timedelta(hours=72)),
         (TokenType.PASSWORD_RESET, timedelta(minutes=30)),
-        (TokenType.REFRESH, timedelta(days=settings.REFRESH_TOKEN_TTL_DAYS)),
     ],
 )
 def test_lifetimes_match_the_plan(token_type: TokenType, expected: timedelta) -> None:

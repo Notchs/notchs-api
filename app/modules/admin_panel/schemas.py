@@ -11,6 +11,7 @@ from pydantic import Field, model_validator
 
 from app.common.google_maps import GoogleMapsUrl
 from app.common.schemas import BaseSchema, RenamedFieldsSchema
+from app.modules.auth.emails import Email
 from app.modules.users.models import UserStatus
 from app.modules.venues.schemas import Latitude, Longitude, VenueProfileOut
 
@@ -202,3 +203,14 @@ class CustomerStatusIn(BaseSchema):
 class CustomerDeleteIn(BaseSchema):
     # The customer's handle typed again, so the wrong account can't be deleted by a slip.
     confirm: str = Field(min_length=3, max_length=30)
+
+
+class VenueLoginEmailIn(BaseSchema):
+    """The owner's right email, when the one on the application was wrong."""
+
+    email: Email
+
+
+class VenueUnblockOut(BaseSchema):
+    # False: there was no lock to lift.
+    was_blocked: bool

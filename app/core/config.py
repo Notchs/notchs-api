@@ -6,7 +6,7 @@ from typing import Literal, Self
 from urllib.parse import parse_qsl, urlencode
 
 from cryptography.fernet import Fernet
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, Field, PositiveInt, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -76,7 +76,14 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: Literal["HS256"] = "HS256"
     JWT_ISSUER: str = "notchs-api"
     ACCESS_TOKEN_TTL_MINUTES: int = 15
-    REFRESH_TOKEN_TTL_DAYS: int = 30
+    # Automatic logout (team decision, 25 Dec 2026). A login ends after this long with no use
+    # (IDLE: no request at all), and in any case this long after logging in (MAX).
+    ADMIN_SESSION_IDLE_MINUTES: PositiveInt = 60
+    ADMIN_SESSION_MAX_HOURS: PositiveInt = 12
+    VENUE_SESSION_IDLE_DAYS: PositiveInt = 7
+    VENUE_SESSION_MAX_DAYS: PositiveInt = 30
+    CUSTOMER_SESSION_IDLE_DAYS: PositiveInt = 30
+    CUSTOMER_SESSION_MAX_DAYS: PositiveInt = 90
     # Encrypts counter phones' TOTP secrets in the database (Fernet key: 32 bytes, base64).
     # Generate one: see .env.example.
     TOTP_ENCRYPTION_KEY: SecretStr = SecretStr(INSECURE_DEV_TOTP_KEY)

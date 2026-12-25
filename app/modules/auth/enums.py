@@ -44,3 +44,4 @@ class RevokeReason(StrEnum):
     PASSWORD_CHANGED = "password_changed"
     ACCOUNT_DISABLED = "account_disabled"  # turned off, blocked or deleted
     ADMIN = "admin"  # removed by the team
+    EXPIRED = "expired"  # unused too long, or past the longest a login may last
