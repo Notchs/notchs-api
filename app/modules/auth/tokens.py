@@ -8,7 +8,6 @@ import hashlib
 import secrets
 from datetime import timedelta
 
-from app.core.config import settings
 from app.modules.auth.enums import TokenType
 
 TOKEN_BYTES = 32  # 256 bits of randomness
@@ -31,6 +30,6 @@ def hash_token(raw: str) -> str:
 
 
 def lifetime(token_type: TokenType) -> timedelta:
-    if token_type is TokenType.REFRESH:
-        return timedelta(days=settings.REFRESH_TOKEN_TTL_DAYS)
+    """How long a link token works. Refresh tokens depend on who logs in: see
+    `session_limits` in sessions.py."""
     return _FIXED_LIFETIMES[token_type]

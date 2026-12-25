@@ -3,13 +3,19 @@
 Refresh tokens are stored hashed in `auth_tokens` (token_type `refresh`). Every refresh marks
 the old token used and issues a new one in the same `family_id`. If an already-used token is
 presented again later, someone else has a copy of it: the whole family is revoked.
+
+Automatic logout (team decision, 25 Dec 2026; `session_limits`): a login ends when it goes
+unused for its idle time (each refresh token expires that long after it is issued) and in any
+case its longest time after logging in (the family's first token). The refresh cookie lives
+until that longest time, so a late refresh still reaches us: it is refused with
+`auth.session_expired`, the family is revoked and `auth.session_expired` is audited.
 """
 
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -19,9 +25,9 @@ from app.modules.audit.models import ActorType
 from app.modules.audit.service import Actor, record
 from app.modules.auth.access_tokens import create_access_token
 from app.modules.auth.enums import AccountStatus, RevokeReason, SubjectType, TokenType
-from app.modules.auth.exceptions import NotAuthenticatedException
+from app.modules.auth.exceptions import NotAuthenticatedException, SessionExpiredException
 from app.modules.auth.models import AuthToken
-from app.modules.auth.tokens import hash_token, lifetime, new_token
+from app.modules.auth.tokens import hash_token, new_token
 from app.modules.users.models import User, UserStatus
 from app.modules.venues.models import Venue, VenueMember
 
@@ -45,6 +51,27 @@ SUBJECT_COLUMN = {
 }
 
 
+def session_limits(subject_type: str) -> tuple[timedelta, timedelta]:
+    """(idle, longest) for a kind of login, from the settings."""
+    match SubjectType(subject_type):
+        case SubjectType.ADMIN:
+            return (
+                timedelta(minutes=settings.ADMIN_SESSION_IDLE_MINUTES),
+                timedelta(hours=settings.ADMIN_SESSION_MAX_HOURS),
+            )
+        case SubjectType.VENUE_MEMBER:
+            return (
+                timedelta(days=settings.VENUE_SESSION_IDLE_DAYS),
+                timedelta(days=settings.VENUE_SESSION_MAX_DAYS),
+            )
+        case SubjectType.USER:
+            return (
+                timedelta(days=settings.CUSTOMER_SESSION_IDLE_DAYS),
+                timedelta(days=settings.CUSTOMER_SESSION_MAX_DAYS),
+            )
+    raise ValueError(f"No session limits for {subject_type}")
+
+
 @dataclass(frozen=True, slots=True)
 class Subject:
     type: SubjectType
@@ -59,6 +86,8 @@ class IssuedSession:
     access_token: str
     access_expires_at: datetime
     refresh_token: str
+    # When the login ends at the latest: the refresh cookie lives until then (the token itself
+    # may expire sooner, after the idle time).
     refresh_expires_at: datetime
 
 
@@ -119,7 +148,9 @@ class SessionService:
         self, subject: Subject, *, ip: str | None = None, user_agent: str | None = None
     ) -> IssuedSession:
         """A new login: a fresh refresh-token family."""
-        return await self._issue(subject, uuid.uuid4(), ip=ip, user_agent=user_agent)
+        return await self._issue(
+            subject, uuid.uuid4(), started_at=datetime.now(UTC), ip=ip, user_agent=user_agent
+        )
 
     async def refresh(
         self,
@@ -164,8 +195,13 @@ class SessionService:
                 await self.session.commit()
             raise NotAuthenticatedException()
 
-        if token.expires_at <= now:
-            raise NotAuthenticatedException()
+        started_at = await self._started_at(token)
+        _, longest = session_limits(token.subject_type)
+        if started_at + longest <= now or token.expires_at <= now:
+            await self._expire(
+                token, now, started_at + longest <= now, who or Actor(ActorType.PUBLIC, None, ip=ip)
+            )
+            raise SessionExpiredException()
 
         subject = await self._active_subject(token)
         if subject is None:
@@ -174,7 +210,35 @@ class SessionService:
             raise NotAuthenticatedException()
 
         token.used_at = now
-        return await self._issue(subject, token.family_id, ip=ip, user_agent=user_agent)
+        return await self._issue(
+            subject, token.family_id, started_at=started_at, ip=ip, user_agent=user_agent
+        )
+
+    async def _started_at(self, token: AuthToken) -> datetime:
+        """When this login began: its family's first refresh token."""
+        if token.family_id is None:
+            return token.created_at
+        first = await self.session.scalar(
+            select(func.min(AuthToken.created_at)).where(
+                AuthToken.family_id == token.family_id,
+                AuthToken.token_type == TokenType.REFRESH,
+            )
+        )
+        return first or token.created_at
+
+    async def _expire(self, token: AuthToken, now: datetime, too_old: bool, who: Actor) -> None:
+        """Automatic logout: the family stops working, and the entry is kept although the
+        request fails. Revoking it means a retry with the same cookie isn't recorded again."""
+        await self._revoke_family(token.family_id, now, RevokeReason.EXPIRED)
+        token.revoked_at = token.revoked_at or now
+        await record(
+            self.session,
+            who.acting_as(ActorType.SYSTEM, None),
+            "auth.session_expired",
+            *_account_of(token),
+            after={"reason": "max_age" if too_old else "idle"},
+        )
+        await self.session.commit()
 
     async def end(self, raw_refresh_token: str, subject_type: SubjectType, *, who: Actor) -> None:
         """Logout: revoke the session family of this refresh token. Unknown tokens are ignored.
@@ -218,19 +282,21 @@ class SessionService:
         subject: Subject,
         family_id: uuid.UUID | None,
         *,
+        started_at: datetime,
         ip: str | None,
         user_agent: str | None,
     ) -> IssuedSession:
         now = datetime.now(UTC)
         raw = new_token()
-        refresh_expires_at = now + lifetime(TokenType.REFRESH)
+        idle, longest = session_limits(subject.type)
+        ends_at = started_at + longest
         self.session.add(
             AuthToken(
                 subject_type=subject.type,
                 **{SUBJECT_COLUMN[subject.type].key: subject.id},
                 token_type=TokenType.REFRESH,
                 token_hash=hash_token(raw),
-                expires_at=refresh_expires_at,
+                expires_at=min(now + idle, ends_at),
                 family_id=family_id,
                 ip_address=ip,
                 user_agent=user_agent,
@@ -244,7 +310,7 @@ class SessionService:
             ),
             access_expires_at=now + timedelta(minutes=settings.ACCESS_TOKEN_TTL_MINUTES),
             refresh_token=raw,
-            refresh_expires_at=refresh_expires_at,
+            refresh_expires_at=ends_at,
         )
 
     async def _active_subject(self, token: AuthToken) -> Subject | None:

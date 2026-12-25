@@ -39,3 +39,13 @@ class AdminCounterNotPairedException(ConflictException):
 class AdminDeleteNotConfirmedException(UnprocessableException):
     error_code = "admin.delete_not_confirmed"
     message = "Type the customer's handle exactly to confirm."
+
+
+class AdminVenueLoginNotFoundException(NotFoundException):
+    error_code = "admin.venue_login_not_found"
+    message = "This venue has no owner login."
+
+
+class AdminVenueLoginDisabledException(ConflictException):
+    error_code = "admin.venue_login_disabled"
+    message = "This login is turned off. Turn it on before sending a link."
