@@ -22,6 +22,17 @@ ON_MAP: tuple[ColumnElement[bool], ...] = (
     Venue.longitude.is_not(None),
 )
 
+# The map also shows places the team paused, greyed out as "temporarily closed" (team decision,
+# 25 Dec 2026): no rank, no Notchs, never suggested. Closed-for-good and never-live places stay
+# off. Everything else as ON_MAP.
+SHOWN_ON_MAP: tuple[ColumnElement[bool], ...] = (
+    Venue.deleted_at.is_(None),
+    Venue.status.in_((VenueStatus.COUNTER_LIVE, VenueStatus.PAUSED)),
+    Venue.visible_on_discover.is_(True),
+    Venue.latitude.is_not(None),
+    Venue.longitude.is_not(None),
+)
+
 
 class VenueRepository(BaseRepository[Venue]):
     """Reads skip soft-deleted venues. Uniqueness checks include them, like the DB constraints."""
@@ -106,8 +117,8 @@ class VenueRepository(BaseRepository[Venue]):
     async def list_on_map(
         self, city_id: uuid.UUID, *, category: str | None, limit: int
     ) -> Sequence[Row]:
-        """Places the public map may show (`ON_MAP`). Only the columns a pin needs, with the
-        area's name."""
+        """Places the public map shows (`SHOWN_ON_MAP`: live, and paused ones greyed out). Only
+        the columns a pin needs, with the area's name."""
         query = (
             select(
                 Venue.id,
@@ -115,12 +126,13 @@ class VenueRepository(BaseRepository[Venue]):
                 Venue.name,
                 Venue.slug,
                 Venue.category,
+                Venue.status,
                 Venue.latitude,
                 Venue.longitude,
                 Area.name.label("area"),
             )
             .outerjoin(Area, Area.id == Venue.area_id)
-            .where(*ON_MAP, Venue.city_id == city_id)
+            .where(*SHOWN_ON_MAP, Venue.city_id == city_id)
             .order_by(Venue.name, Venue.id)
             .limit(limit)
         )

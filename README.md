@@ -656,18 +656,27 @@ changes a customer's home city, which their first scan sets and their rank depen
 
 `GET /venues/map?city=<slug>&category=cafe` gives a live city's places for the website's map
 (MapLibre GL). `category` is optional, so one call can fetch every kind of place and the website
-can highlight cafes. A place shows only when it is live (`counter_live`), its owner left
-`visible_on_discover` on, it has coordinates and it is not deleted. Real rows only.
+can highlight cafes. A place shows when it is live (`counter_live`) or paused by the team, its
+owner left `visible_on_discover` on, it has coordinates and it is not deleted. Real rows only.
+
+**Paused places** (team decision, 25 Dec 2026): the team's Pause / Resume
+(`PATCH /admin/venues/{code}/status`) is the venue's on/off switch. A paused place stays on the
+map with `is_open: false`, for the website to grey out as "temporarily closed": it has no rank,
+comes after the open places, and takes no Notchs (scans, claims and rewards refuse it, as
+before). The pause reason is never public. Closed-for-good and never-live places stay off the
+map, and the passport's suggestions only use open places. The map updates within a few minutes
+(it is cached).
 
 `data.venues` is a GeoJSON `FeatureCollection` that MapLibre takes as is
 (`map.addSource("venues", {type: "geojson", data: body.data.venues})`). Each point has
-`venue_code`, `name`, `slug`, `category`, `area` and `rank`, and nothing about owners, billing or
-customers. Ranked places come first, best first, then unranked ones A to Z. `data.city` gives
+`venue_code`, `name`, `slug`, `category`, `area`, `rank` and `is_open`, and nothing about owners,
+billing or customers. Open places come first (ranked best first, then unranked A to Z), then the
+temporarily closed ones A to Z. `data.city` gives
 `slug`, `name` and `center` (`[longitude, latitude]`, or null) for the first view.
 
 **Ranks** (user decision 27 Nov 2026, numbers provisional, in `app/modules/venues/ranking.py`):
-places are ranked within their city and kind (cafes against cafes), among the places the map
-shows, from valid visits only:
+places are ranked within their city and kind (cafes against cafes), among the open places the
+map shows, from valid visits only:
 
 - a visit in the last 30 days counts 100%, then 10% less each week, so after about 3 months it
   stops counting. Ranks are live: no reset on the 1st;

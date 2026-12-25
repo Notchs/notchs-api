@@ -1,4 +1,5 @@
-"""`GET /venues/map`: a city's live places as GeoJSON, ready to use as a MapLibre source."""
+"""`GET /venues/map`: a city's places as GeoJSON, ready to use as a MapLibre source. Open places,
+then the temporarily closed ones (`is_open: false`, to grey out)."""
 
 from typing import Literal
 
@@ -20,9 +21,12 @@ class MapVenueProperties(BaseSchema):
     slug: str
     category: str
     area: str | None
-    # Its rank among the places of its kind in the city (venues/ranking.py); None until it has
-    # counting visits. Visit counts are never sent.
+    # Its rank among the open places of its kind in the city (venues/ranking.py); None until it
+    # has counting visits, and while it is temporarily closed. Visit counts are never sent.
     rank: int | None
+    # False: temporarily closed by the team (paused). Shown greyed out; it takes no Notchs. The
+    # reason is never public. (Defaults to True so a map cached before this field still reads.)
+    is_open: bool = True
 
 
 class MapVenueFeature(BaseSchema):
