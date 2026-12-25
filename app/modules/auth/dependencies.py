@@ -20,11 +20,13 @@ from fastapi.security import APIKeyCookie
 
 from app.common.dependencies import DBSession
 from app.modules.admin_users.models import AdminRole, AdminUser
+from app.modules.admin_users.permissions import Action, Module, key
 from app.modules.auth.access_tokens import AccessClaims, decode_access_token
 from app.modules.auth.cookies import access_cookie_name
 from app.modules.auth.enums import SubjectType
 from app.modules.auth.exceptions import (
     AccountInactiveException,
+    AdminPermissionDeniedException,
     AdminRoleRequiredException,
     NotAuthenticatedException,
 )
@@ -100,10 +102,29 @@ def get_session_service(session: DBSession) -> SessionService:
 
 
 async def current_full_admin(admin: Annotated[AdminUser, Depends(current_admin)]) -> AdminUser:
-    """An admin with the `admin` role. Reviewers (proof review) get 403 here."""
+    """Someone with the Admin role: team, roles and system (System management). Every other
+    role gets 403 here, whatever is ticked."""
     if admin.access != AdminRole.ADMIN:
         raise AdminRoleRequiredException()
     return admin
+
+
+def allow(module: Module, action: Action) -> Any:
+    """An endpoint's tick, for the route's `dependencies`:
+
+        @router.patch("/customers/{handle}/status", dependencies=[allow(CUSTOMERS, EDIT)])
+        async def set_status(..., admin: CurrentAdmin): ...
+
+    Without the tick: 403 `admin.permission_denied`. The admin is loaded once per request, so
+    `admin: CurrentAdmin` in the same route costs nothing more."""
+    needed = key(module, action)
+
+    async def check(admin: Annotated[AdminUser, Depends(current_admin)]) -> None:
+        if needed not in admin.permissions:
+            raise AdminPermissionDeniedException()
+
+    check.__name__ = f"allow_{needed.replace('.', '_')}"
+    return Depends(check)
 
 
 CurrentVenueMember = Annotated[VenueMember, Depends(current_venue_member)]

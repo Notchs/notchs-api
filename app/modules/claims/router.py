@@ -1,7 +1,7 @@
 """Bill-photo claims (service.py).
 
 /me/claims      the logged-in customer: find the place, start a claim, see their claims
-/admin/claims   admins and reviewers: the queue, the photo, approve or reject
+/admin/claims   the team, by its "claims" ticks: the queue, the photo, approve or reject
 """
 
 from typing import Annotated
@@ -11,9 +11,10 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from app.clients.whatsapp import WhatsAppClient, get_whatsapp_client
 from app.common.dependencies import DBSession, Pagination, RedisClient
 from app.common.schemas import CustomResponse, PaginatedResponse, PublicCode
+from app.modules.admin_users.permissions import Action, Module
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import actor
-from app.modules.auth.dependencies import CurrentAdmin, CurrentUser
+from app.modules.auth.dependencies import CurrentAdmin, CurrentUser, allow
 from app.modules.claims.models import ClaimStatus
 from app.modules.claims.schemas import (
     AdminClaimOut,
@@ -73,6 +74,7 @@ async def mine(user: CurrentUser, claims: ClaimDep) -> CustomResponse[list[MyCla
 
 @admin_router.get(
     "",
+    dependencies=[allow(Module.CLAIMS, Action.VIEW)],
     response_model=CustomResponse[PaginatedResponse[AdminClaimOut]],
     summary="The claims queue, oldest first. Defaults to claims waiting for review",
 )
@@ -90,7 +92,10 @@ async def list_claims(
 
 
 @admin_router.get(
-    "/{claim_code}", response_model=CustomResponse[AdminClaimOut], summary="One claim"
+    "/{claim_code}",
+    dependencies=[allow(Module.CLAIMS, Action.VIEW)],
+    response_model=CustomResponse[AdminClaimOut],
+    summary="One claim",
 )
 async def get_claim(
     claim_code: PublicCode, _: CurrentAdmin, claims: ClaimDep
@@ -100,6 +105,7 @@ async def get_claim(
 
 @admin_router.get(
     "/{claim_code}/photo",
+    dependencies=[allow(Module.CLAIMS, Action.VIEW)],
     response_class=Response,
     summary="The bill photo, fetched from WhatsApp now (it keeps photos about 30 days)",
 )
@@ -121,6 +127,7 @@ async def photo(
 
 @admin_router.post(
     "/{claim_code}/approve",
+    dependencies=[allow(Module.CLAIMS, Action.EDIT)],
     response_model=CustomResponse[ClaimDecisionOut],
     summary="Count the visit: a Notch with points, marked verified",
 )
@@ -137,6 +144,7 @@ async def approve(
 
 @admin_router.post(
     "/{claim_code}/reject",
+    dependencies=[allow(Module.CLAIMS, Action.EDIT)],
     response_model=CustomResponse[ClaimDecisionOut],
     summary="Turn the claim down; the reason is shown to the customer",
 )
