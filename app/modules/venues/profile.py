@@ -8,8 +8,12 @@ edit almost everything, but never the numbers). One login per place, so there is
                  which only ever comes from real Notchs
 
 Renaming keeps the venue's link (slug) and scan code, so printed QRs and shared links keep working.
+
+The admin panel edits the same fields through `update_venue` (team decision, 25 Dec 2026). The
+kind of place stays read-only for admins too: founding numbers and points depend on it.
 """
 
+import uuid
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -54,14 +58,24 @@ class VenueProfileService:
         self.session = session
 
     async def profile(self, member: VenueMember) -> VenueProfileOut:
-        return self._out(await self._place(member))
+        return await self.profile_of(member.venue_id)
+
+    async def profile_of(self, venue_id: uuid.UUID) -> VenueProfileOut:
+        """The same view for the admin panel's venue page."""
+        return self._out(await self._place(venue_id))
 
     async def update(
         self, member: VenueMember, body: VenueProfileUpdate, *, who: Actor
     ) -> VenueProfileOut:
-        """Saves the fields sent. The audit entry lists every changed field, with the old and new
-        values; the area by name, and the contact number's value never (only that it changed)."""
-        place = await self._place(member, lock=True)
+        return await self.update_venue(member.venue_id, body, who=who)
+
+    async def update_venue(
+        self, venue_id: uuid.UUID, body: VenueProfileUpdate, *, who: Actor
+    ) -> VenueProfileOut:
+        """Saves the fields sent, by the owner or an admin (same fields, same rules; `who` says
+        which). The audit entry lists every changed field, with the old and new values; the
+        area by name, and the contact number's value never (only that it changed)."""
+        place = await self._place(venue_id, lock=True)
         venue = place.venue
         data = body.model_dump(exclude_unset=True)
         new_area = None
@@ -96,11 +110,17 @@ class VenueProfileService:
                 before=before,
                 after=after | {"changed": changed},
             )
-        logger.info("Venue %s updated its profile: %s", venue.venue_code, sorted(data))
-        return self._out(await self._place(member))
+        logger.info(
+            "Venue %s profile updated by %s %s: %s",
+            venue.venue_code,
+            who.type,
+            who.id,
+            sorted(data),
+        )
+        return self._out(await self._place(venue_id))
 
     async def billing(self, member: VenueMember) -> VenueBillingOut:
-        venue = (await self._place(member)).venue
+        venue = (await self._place(member.venue_id)).venue
         spots = founding_spots(venue.category)
         return VenueBillingOut(
             amount_due_paise=0,
@@ -112,12 +132,12 @@ class VenueProfileService:
             category_name=niche_of(venue.category).label,
         )
 
-    async def _place(self, member: VenueMember, *, lock: bool = False) -> _Place:
+    async def _place(self, venue_id: uuid.UUID, *, lock: bool = False) -> _Place:
         query = (
             select(Venue, City.name, Area)
             .join(City, City.id == Venue.city_id)
             .outerjoin(Area, Area.id == Venue.area_id)
-            .where(Venue.id == member.venue_id, Venue.deleted_at.is_(None))
+            .where(Venue.id == venue_id, Venue.deleted_at.is_(None))
         )
         if lock:
             query = query.with_for_update(of=Venue)

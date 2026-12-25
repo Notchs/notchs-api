@@ -15,7 +15,7 @@ from app.modules.venue_applications.models import (
     OPEN_STATUSES,
     VenueApplication,
 )
-from app.modules.venues.models import CounterDevice, Venue, VenueStatus
+from app.modules.venues.models import CounterDevice, Venue, VenueMember, VenueStatus
 
 
 def _like(term: str) -> str:
@@ -93,6 +93,20 @@ class AdminPanelRepository:
         offset: int,
         limit: int,
     ) -> tuple[Sequence[Row[Any]], int]:
+        query = self._venue_rows(week_ago)
+        if status:
+            query = query.where(Venue.status == status)
+        if q:
+            query = query.where(or_(Venue.name.ilike(_like(q)), Venue.venue_code.ilike(_like(q))))
+        return await _page(self.session, query, offset, limit)
+
+    async def venue_row(self, venue_code: str, *, week_ago: date) -> Row[Any] | None:
+        """One venue with its area, counter phone and Notch counts, as in the list."""
+        query = self._venue_rows(week_ago).where(Venue.venue_code == venue_code)
+        return (await self.session.execute(query)).first()
+
+    @staticmethod
+    def _venue_rows(week_ago: date) -> Select[Any]:
         counts = (
             select(
                 Visit.venue_id,
@@ -121,11 +135,33 @@ class AdminPanelRepository:
             .where(Venue.deleted_at.is_(None))
             .order_by(Venue.created_at.desc(), Venue.id)
         )
-        if status:
-            query = query.where(Venue.status == status)
-        if q:
-            query = query.where(or_(Venue.name.ilike(_like(q)), Venue.venue_code.ilike(_like(q))))
-        return await _page(self.session, query, offset, limit)
+        return query
+
+    async def counter_of(self, venue_id: uuid.UUID) -> CounterDevice | None:
+        """The venue's counter phone, paired or waiting to pair (removed ones are history)."""
+        return await self.session.scalar(
+            select(CounterDevice)
+            .where(CounterDevice.venue_id == venue_id, CounterDevice.revoked_at.is_(None))
+            .order_by(CounterDevice.created_at.desc())
+            .limit(1)
+        )
+
+    async def logins_of(self, venue_id: uuid.UUID) -> Sequence[VenueMember]:
+        return (
+            await self.session.scalars(
+                select(VenueMember)
+                .where(VenueMember.venue_id == venue_id)
+                .order_by(VenueMember.created_at)
+            )
+        ).all()
+
+    async def application_code_of(self, venue_id: uuid.UUID) -> str | None:
+        return await self.session.scalar(
+            select(VenueApplication.application_code)
+            .where(VenueApplication.venue_id == venue_id)
+            .order_by(VenueApplication.created_at.desc())
+            .limit(1)
+        )
 
     async def venue_by_code(self, venue_code: str, *, for_update: bool = False) -> Venue | None:
         query = select(Venue).where(Venue.venue_code == venue_code, Venue.deleted_at.is_(None))
