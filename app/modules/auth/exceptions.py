@@ -63,8 +63,17 @@ class EmailUnchangedException(UnprocessableException):
 
 
 class AdminRoleRequiredException(ForbiddenException):
+    """Team, roles and system: only the Admin role (System management)."""
+
     error_code = "auth.admin_role_required"
-    message = "Only admins can do this. Reviewers can view but not change it."
+    message = "Only admins can do this."
+
+
+class AdminPermissionDeniedException(ForbiddenException):
+    """The admin's role doesn't have this tick (admin_users/permissions.py)."""
+
+    error_code = "admin.permission_denied"
+    message = "Your role doesn't allow this. Ask an admin."
 
 
 class PasswordInvalidException(UnprocessableException):

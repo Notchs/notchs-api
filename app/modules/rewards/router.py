@@ -11,13 +11,14 @@ from fastapi import APIRouter, Depends, Path, Request, Response, status
 
 from app.common.dependencies import DBSession, Pagination, RedisClient
 from app.common.schemas import CustomResponse, PaginatedResponse
+from app.modules.admin_users.permissions import Action, Module
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import actor
 from app.modules.auth.dependencies import (
     CurrentAdmin,
-    CurrentFullAdmin,
     CurrentUser,
     CurrentVenueMember,
+    allow,
 )
 from app.modules.rewards.customer import CustomerRewardsService
 from app.modules.rewards.models import RewardStatus
@@ -267,6 +268,7 @@ async def my_redemption(
 
 @admin_router.get(
     "/rewards",
+    dependencies=[allow(Module.REWARDS, Action.VIEW)],
     response_model=CustomResponse[PaginatedResponse[AdminRewardOut]],
     summary="Rewards to review (pending, oldest first), or live or turned-down ones",
 )
@@ -281,6 +283,7 @@ async def rewards_for_review(
 
 @admin_router.post(
     "/rewards/{reward_code}/approve",
+    dependencies=[allow(Module.REWARDS, Action.EDIT)],
     response_model=CustomResponse[AdminRewardOut],
     summary="Approve a reward: live, and off until the venue switches it on",
 )
@@ -293,6 +296,7 @@ async def approve_reward(
 
 @admin_router.post(
     "/rewards/{reward_code}/turn-down",
+    dependencies=[allow(Module.REWARDS, Action.EDIT)],
     response_model=CustomResponse[AdminRewardOut],
     summary="Turn a reward down, with a note the venue sees",
 )
@@ -310,17 +314,19 @@ async def turn_down_reward(
 
 @admin_router.get(
     "/rewards/access-requests",
+    dependencies=[allow(Module.VENUES, Action.EDIT)],
     response_model=CustomResponse[PaginatedResponse[AccessRequestRow]],
     summary="Venues that asked for rewards and don't have them yet, oldest first",
 )
 async def rewards_access_requests(
-    _: CurrentFullAdmin, service: RewardServiceDep, pagination: Pagination
+    _: CurrentAdmin, service: RewardServiceDep, pagination: Pagination
 ) -> CustomResponse[PaginatedResponse[AccessRequestRow]]:
     return CustomResponse(message="OK", data=await service.access_requests(pagination))
 
 
 @admin_router.patch(
     "/venues/{venue_code}/rewards",
+    dependencies=[allow(Module.VENUES, Action.EDIT)],
     response_model=CustomResponse[VenueRewardsStateOut],
     summary="Switch rewards on or off for a venue",
 )
@@ -328,7 +334,7 @@ async def switch_venue_rewards(
     venue_code: VenueCode,
     body: VenueRewardsSwitchIn,
     request: Request,
-    admin: CurrentFullAdmin,
+    admin: CurrentAdmin,
     service: RewardServiceDep,
 ) -> CustomResponse[VenueRewardsStateOut]:
     who = actor(request, ActorType.ADMIN, admin.id)

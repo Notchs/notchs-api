@@ -7,10 +7,11 @@ from fastapi import APIRouter, Depends, Query
 
 from app.common.dependencies import DBSession, Pagination
 from app.common.schemas import CustomResponse, PaginatedResponse
+from app.modules.admin_users.permissions import Action, Module
 from app.modules.audit.listing import AuditLogService
 from app.modules.audit.models import ActorType
 from app.modules.audit.schemas import AuditLogOut
-from app.modules.auth.dependencies import CurrentFullAdmin
+from app.modules.auth.dependencies import CurrentAdmin, allow
 
 router = APIRouter(prefix="/admin/audit-logs", tags=["Admin: audit log"])
 
@@ -27,11 +28,12 @@ AuditLogServiceDep = Annotated[AuditLogService, Depends(get_audit_log_service)]
 
 @router.get(
     "",
+    dependencies=[allow(Module.AUDIT_LOG, Action.VIEW)],
     response_model=CustomResponse[PaginatedResponse[AuditLogOut]],
     summary="Who did what, newest first: the last 30 days unless a range is given (max a year)",
 )
 async def audit_logs(
-    _: CurrentFullAdmin,
+    _: CurrentAdmin,
     service: AuditLogServiceDep,
     pagination: Pagination,
     actor_type: ActorType | None = None,

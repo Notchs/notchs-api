@@ -272,8 +272,9 @@ async def test_inviting_and_changing_an_admin(api: AsyncClient, db, admin_cookie
     assert [r.status_code for r in (invited, promoted, unchanged, link)] == [200, 200, 200, 200]
     rows = await entries(db, entity_id=their_id)
     assert [row.action for row in rows] == ["admin.invited", "admin.updated", "admin.link_sent"]
-    assert rows[0].after == {"role": "reviewer", "status": "invited"}
-    assert (rows[1].before, rows[1].after) == ({"role": "reviewer"}, {"role": "admin"})
+    # The role's name, since custom roles can't be told apart by admin/reviewer.
+    assert rows[0].after == {"role": "Reviewer", "status": "invited"}
+    assert (rows[1].before, rows[1].after) == ({"role": "Reviewer"}, {"role": "Admin"})
     assert email not in dump(rows) and "Meera" not in dump(rows)
 
 

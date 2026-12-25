@@ -8,9 +8,10 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from app.common.dependencies import DBSession, Pagination, RedisClient
 from app.common.schemas import CustomResponse, PaginatedResponse
 from app.jobs.email import EmailQueue, get_email_queue
+from app.modules.admin_users.permissions import Action, Module
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import actor
-from app.modules.auth.dependencies import CurrentAdmin, CurrentFullAdmin
+from app.modules.auth.dependencies import CurrentAdmin, allow
 from app.modules.venue_applications.admin_service import ApplicationReviewService
 from app.modules.venue_applications.models import ApplicationStatus
 from app.modules.venue_applications.schemas import (
@@ -33,6 +34,7 @@ EmailQueueDep = Annotated[EmailQueue, Depends(get_email_queue)]
 
 @router.get(
     "",
+    dependencies=[allow(Module.VENUE_APPLICATIONS, Action.VIEW)],
     response_model=CustomResponse[PaginatedResponse[ApplicationOut]],
     summary="The review queue, oldest first. Defaults to pending applications",
 )
@@ -54,6 +56,7 @@ async def list_applications(
 
 @router.get(
     "/{ref}",
+    dependencies=[allow(Module.VENUE_APPLICATIONS, Action.VIEW)],
     response_model=CustomResponse[ApplicationOut],
     summary="One application, by id or APP- code",
 )
@@ -65,6 +68,7 @@ async def get_application(
 
 @router.post(
     "/{ref}/approve",
+    dependencies=[allow(Module.VENUE_APPLICATIONS, Action.EDIT)],
     response_model=CustomResponse[ApprovedOut],
     summary="Create the venue and its owner login, then email the set-password link",
 )
@@ -72,7 +76,7 @@ async def approve(
     ref: str,
     body: ApproveIn,
     request: Request,
-    admin: CurrentFullAdmin,
+    admin: CurrentAdmin,
     service: ReviewServiceDep,
     background: BackgroundTasks,
     emails: EmailQueueDep,
@@ -94,6 +98,7 @@ async def approve(
 
 @router.post(
     "/{ref}/reject",
+    dependencies=[allow(Module.VENUE_APPLICATIONS, Action.EDIT)],
     response_model=CustomResponse[ApplicationOut],
     summary="Reject, optionally emailing the applicant",
 )
@@ -101,7 +106,7 @@ async def reject(
     ref: str,
     body: RejectIn,
     request: Request,
-    admin: CurrentFullAdmin,
+    admin: CurrentAdmin,
     service: ReviewServiceDep,
     background: BackgroundTasks,
     emails: EmailQueueDep,
