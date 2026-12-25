@@ -58,9 +58,16 @@ class InsightsRepository:
         )
 
     async def scans(
-        self, venue_id: uuid.UUID, since: datetime, limit: int | None = None
+        self,
+        venue_id: uuid.UUID,
+        since: datetime,
+        limit: int | None = None,
+        *,
+        with_handle: bool = False,
     ) -> Sequence[Row[Any]]:
-        """Scan attempts here, newest first, with the Notch they became (if any)."""
+        """Scan attempts here, newest first, with the Notch they became (if any).
+        `with_handle` adds the customer's @handle, for the Notchs team only (admin_panel):
+        venues never see who a guest is."""
         query = (
             select(
                 ScanSession.created_at,
@@ -76,6 +83,11 @@ class InsightsRepository:
             .where(ScanSession.venue_id == venue_id, ScanSession.created_at >= since)
             .order_by(ScanSession.created_at.desc(), ScanSession.id.desc())
         )
+        if with_handle:
+            # A deleted customer's scans stay, with no handle.
+            query = query.add_columns(User.handle).outerjoin(
+                User, (User.id == ScanSession.user_id) & User.deleted_at.is_(None)
+            )
         if limit is not None:
             query = query.limit(limit)
         return (await self.session.execute(query)).all()

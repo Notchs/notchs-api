@@ -13,6 +13,7 @@ from app.common.google_maps import GoogleMapsUrl
 from app.common.schemas import BaseSchema, RenamedFieldsSchema
 from app.modules.auth.emails import Email
 from app.modules.users.models import UserStatus
+from app.modules.venue_insights.schemas import Range, ScanTotals
 from app.modules.venues.schemas import Latitude, Longitude, VenueProfileOut
 
 
@@ -50,6 +51,10 @@ class AdminVenueRow(RenamedFieldsSchema):
     counter_last_seen_at: datetime | None
     total_notchs: int
     notchs_last_7_days: int
+    # Scan attempts at this venue since midnight 6 days ago (India time), and how many were
+    # refused: many refusals can mean a confused counter or someone trying codes.
+    scans_last_7_days: int
+    refused_scans_last_7_days: int
     # None: not located yet, so it can't show on the public map.
     latitude: Decimal | None
     longitude: Decimal | None
@@ -110,6 +115,30 @@ class AdminVenueDetailOut(BaseSchema):
     application_code: str | None
     counter: AdminCounterOut | None
     logins: list[AdminVenueLoginOut]
+
+
+class AdminScanRecord(BaseSchema):
+    """One scan attempt at a venue, for the team. The customer appears by @handle only, never
+    their phone number (team decision, 25 Dec 2026); venues see a guest number instead."""
+
+    received_at: datetime
+    # "verified", or why it was refused (scans.RejectReason), e.g. "already_today".
+    scan_result: str
+    notch_number: int | None
+    # None when the customer has deleted their account.
+    customer_handle: str | None
+    code: str | None
+    counter_name: str | None
+
+
+class AdminScansOut(BaseSchema):
+    """A venue's scan attempts over 7 or 30 days. `scan_totals` counts every attempt in the
+    range, the same numbers the venue sees; `scans` lists the newest 500."""
+
+    venue_code: str
+    range: Range
+    scan_totals: ScanTotals
+    scans: list[AdminScanRecord]
 
 
 class VenueLocationIn(BaseSchema):
