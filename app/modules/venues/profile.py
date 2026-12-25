@@ -1,7 +1,7 @@
 """What a venue's owner sees and edits about their own place (team decision, 10 Nov 2026: owners
 edit almost everything, but never the numbers). One login per place, so there is no team.
 
-    editable     name, tagline (`description`), about, address, landmark, area (in its city),
+    editable     name, tagline, full description, address, landmark, area (in its city),
                  opening hours, menu and website links, Instagram, contact number, amenities,
                  and whether it shows on Discover
     read-only    kind of place, scan code, status, founding number, billing; and every count,
@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import get_logger
+from app.modules.audit.service import Actor, is_forbidden_key, record
 from app.modules.locations.models import Area, City
 from app.modules.scans.niches import niche_of
 from app.modules.venues.amenities import AMENITIES
@@ -36,6 +37,9 @@ from app.modules.venues.schemas import (
 
 logger = get_logger(__name__)
 
+# Fields with a different name from their `venues` column.
+COLUMNS = {"tagline": "description", "full_description": "about"}
+
 
 @dataclass(frozen=True, slots=True)
 class _Place:
@@ -52,17 +56,46 @@ class VenueProfileService:
     async def profile(self, member: VenueMember) -> VenueProfileOut:
         return self._out(await self._place(member))
 
-    async def update(self, member: VenueMember, body: VenueProfileUpdate) -> VenueProfileOut:
+    async def update(
+        self, member: VenueMember, body: VenueProfileUpdate, *, who: Actor
+    ) -> VenueProfileOut:
+        """Saves the fields sent. The audit entry lists every changed field, with the old and new
+        values; the area by name, and the contact number's value never (only that it changed)."""
         place = await self._place(member, lock=True)
         venue = place.venue
         data = body.model_dump(exclude_unset=True)
+        new_area = None
         if "area_id" in data and data["area_id"] is not None:
-            area = await self.session.get(Area, data["area_id"])
-            if area is None or area.city_id != venue.city_id:
+            new_area = await self.session.get(Area, data["area_id"])
+            if new_area is None or new_area.city_id != venue.city_id:
                 raise VenueLocationInvalidException()
+        before: dict[str, object] = {}
+        after: dict[str, object] = {}
         for field, value in data.items():
-            setattr(venue, field, value)
+            column = COLUMNS.get(field, field)
+            old = getattr(venue, column)
+            if old != value:
+                before[column], after[column] = old, value
+            setattr(venue, column, value)
         await self.session.flush()
+        if after:
+            if "area_id" in after:
+                before["area"] = place.area.name if place.area else None
+                after["area"] = new_area.name if new_area else None
+                del before["area_id"], after["area_id"]
+            changed = sorted(after)
+            hidden = [key for key in changed if is_forbidden_key(key)]
+            for key in hidden:
+                del before[key], after[key]
+            await record(
+                self.session,
+                who,
+                "venue.profile_updated",
+                "venues",
+                venue.venue_code,
+                before=before,
+                after=after | {"changed": changed},
+            )
         logger.info("Venue %s updated its profile: %s", venue.venue_code, sorted(data))
         return self._out(await self._place(member))
 
@@ -72,11 +105,11 @@ class VenueProfileService:
         return VenueBillingOut(
             amount_due_paise=0,
             free_months=FREE_MONTHS,
-            founding_no=venue.founding_venue_no,
+            founding_number=venue.founding_venue_no,
             founding_spots=spots,
             founding_spots_left=max(0, spots - await founding_taken(self.session, venue.category)),
             founding_discount_percent=FOUNDING_DISCOUNT_PERCENT,
-            niche=niche_of(venue.category).label,
+            category_name=niche_of(venue.category).label,
         )
 
     async def _place(self, member: VenueMember, *, lock: bool = False) -> _Place:
@@ -104,7 +137,7 @@ class VenueProfileService:
             venue_code=venue.venue_code,
             name=venue.name,
             category=venue.category,
-            niche=niche_of(venue.category).label,
+            category_name=niche_of(venue.category).label,
             scan_code=venue.scan_code,
             status=venue.status,
             city=place.city,
@@ -112,8 +145,8 @@ class VenueProfileService:
             area=place.area.name if place.area else None,
             address=venue.address,
             landmark=venue.landmark,
-            description=venue.description,
-            about=venue.about,
+            tagline=venue.description,
+            full_description=venue.about,
             menu_url=venue.menu_url,
             website_url=venue.website_url,
             instagram_handle=venue.instagram_handle,

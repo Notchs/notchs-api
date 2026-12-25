@@ -11,6 +11,8 @@ from app.common.http import client_ip
 from app.common.schemas import CustomResponse
 from app.common.time import ist_date
 from app.core import rate_limit
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor, record
 from app.modules.auth.dependencies import CurrentUser
 from app.modules.leaderboards.decay import kept_percent, next_drop_on
 from app.modules.leaderboards.exceptions import (
@@ -61,8 +63,8 @@ async def leaderboard(
         data=LeaderboardOut(
             city_id=city_id,
             period=period,
-            total_ranked=total,
-            rows=[LeaderboardRow.model_validate(row) for row in rows],
+            total_people_ranked=total,
+            leaders=[LeaderboardRow.model_validate(row) for row in rows],
         ),
     )
 
@@ -80,7 +82,7 @@ async def _standing(user, session, redis) -> MyStandingOut:
         is_public=user.is_public,
         month=MyRank.model_validate(month) if month else None,
         all_time=MyRank.model_validate(all_time) if all_time else None,
-        rank_points_percent=kept_percent(last, today),
+        points_counted_percent=kept_percent(last, today),
         rank_drops_on=next_drop_on(last, today),
     )
 
@@ -98,8 +100,23 @@ async def my_standing(
     summary="Choose whether my name shows on the leaderboard (private by default)",
 )
 async def set_visibility(
-    body: VisibilityIn, user: CurrentUser, session: DBSession, redis: RedisClient
+    body: VisibilityIn,
+    request: Request,
+    user: CurrentUser,
+    session: DBSession,
+    redis: RedisClient,
 ) -> CustomResponse[MyStandingOut]:
+    before = user.is_public
     user.is_public = body.is_public
     await session.flush()
+    if before != user.is_public:
+        await record(
+            session,
+            actor(request, ActorType.USER, user.id),
+            "customer.leaderboard_visibility_changed",
+            "users",
+            str(user.id),
+            before={"is_public": before},
+            after={"is_public": user.is_public},
+        )
     return CustomResponse(message="Saved.", data=await _standing(user, session, redis))

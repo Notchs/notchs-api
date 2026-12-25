@@ -42,7 +42,7 @@ async def test_status_says_what_is_switched_on(api: AsyncClient, db, redis, monk
     live = response.json()["data"]
 
     assert (dry["email"], dry["whatsapp"]) == ("dry_run", "dry_run")
-    assert (live["email"], live["whatsapp"], live["bot_check"]) == (
+    assert (live["email"], live["whatsapp"], live["captcha_status"]) == (
         "sending",
         "sending",
         "not_configured",

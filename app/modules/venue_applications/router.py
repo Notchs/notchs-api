@@ -4,11 +4,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
 
+from app.clients.google_maps import GoogleMapsClient, get_google_maps_client
 from app.clients.turnstile import TurnstileClient, get_turnstile_client
 from app.common.dependencies import DBSession, RedisClient
 from app.common.http import client_ip
 from app.common.schemas import CustomResponse
 from app.jobs.email import EmailQueue, get_email_queue
+from app.modules.audit.service import visitor
 from app.modules.auth.exceptions import CaptchaFailedException
 from app.modules.auth.otp import VERIFICATION_TOKEN_TTL_SECONDS
 from app.modules.venue_applications.schemas import (
@@ -23,8 +25,12 @@ from app.modules.venue_applications.service import VenueApplicationService
 router = APIRouter(prefix="/venue-applications", tags=["Venue applications"])
 
 
-def get_application_service(session: DBSession, redis: RedisClient) -> VenueApplicationService:
-    return VenueApplicationService(session, redis)
+def get_application_service(
+    session: DBSession,
+    redis: RedisClient,
+    maps: Annotated[GoogleMapsClient, Depends(get_google_maps_client)],
+) -> VenueApplicationService:
+    return VenueApplicationService(session, redis, maps)
 
 
 ApplicationServiceDep = Annotated[VenueApplicationService, Depends(get_application_service)]
@@ -49,7 +55,7 @@ async def send_code(
     ip = client_ip(request)
     if not await turnstile.verify(body.turnstile_token, ip=ip):
         raise CaptchaFailedException()
-    message = await service.send_code(body.email, ip=ip)
+    message = await service.send_code(body.email, who=visitor(request))
     background.add_task(emails.enqueue, message)
     return CustomResponse(message="We sent a 6-digit code to your email.")
 
@@ -60,9 +66,9 @@ async def send_code(
     summary="Check the code; returns the token the form is submitted with",
 )
 async def verify_code(
-    body: VerifyCodeIn, service: ApplicationServiceDep
+    body: VerifyCodeIn, request: Request, service: ApplicationServiceDep
 ) -> CustomResponse[EmailVerifiedOut]:
-    token = await service.verify_code(body.email, body.code)
+    token = await service.verify_code(body.email, body.code, who=visitor(request))
     return CustomResponse(
         message="Email verified.",
         data=EmailVerifiedOut(
@@ -84,7 +90,7 @@ async def submit(
     service: ApplicationServiceDep,
     emails: EmailQueueDep,
 ) -> CustomResponse[ApplicationCreated]:
-    application, notice = await service.submit(body, ip=client_ip(request))
+    application, notice = await service.submit(body, who=visitor(request))
     if notice is not None:
         background.add_task(emails.enqueue, notice)
     return CustomResponse(

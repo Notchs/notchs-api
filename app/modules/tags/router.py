@@ -4,10 +4,12 @@ from it. Viewing is open to reviewers; changes need the role `admin`."""
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.common.dependencies import DBSession, Pagination
 from app.common.schemas import CustomResponse, PaginatedResponse
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor
 from app.modules.auth.dependencies import CurrentAdmin, CurrentFullAdmin, CurrentVenueMember
 from app.modules.tags.models import TagKind
 from app.modules.tags.repository import TagRepository
@@ -57,9 +59,10 @@ async def get_tag(
     summary="Add a tag",
 )
 async def create_tag(
-    body: TagCreate, _: CurrentFullAdmin, service: TagServiceDep
+    body: TagCreate, request: Request, admin: CurrentFullAdmin, service: TagServiceDep
 ) -> CustomResponse[TagOut]:
-    return CustomResponse(message="Added.", data=TagOut.model_validate(await service.create(body)))
+    tag = await service.create(body, actor(request, ActorType.ADMIN, admin.id))
+    return CustomResponse(message="Added.", data=TagOut.model_validate(tag))
 
 
 @admin_router.patch(
@@ -68,9 +71,13 @@ async def create_tag(
     summary="Rename a tag, or change its kind while nothing uses it",
 )
 async def update_tag(
-    tag_id: uuid.UUID, body: TagUpdate, _: CurrentFullAdmin, service: TagServiceDep
+    tag_id: uuid.UUID,
+    body: TagUpdate,
+    request: Request,
+    admin: CurrentFullAdmin,
+    service: TagServiceDep,
 ) -> CustomResponse[TagOut]:
-    tag = await service.update(tag_id, body)
+    tag = await service.update(tag_id, body, actor(request, ActorType.ADMIN, admin.id))
     return CustomResponse(message="Saved.", data=TagOut.model_validate(tag))
 
 
@@ -79,8 +86,10 @@ async def update_tag(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a tag, unless customers have picked it",
 )
-async def delete_tag(tag_id: uuid.UUID, _: CurrentFullAdmin, service: TagServiceDep) -> Response:
-    await service.delete(tag_id)
+async def delete_tag(
+    tag_id: uuid.UUID, request: Request, admin: CurrentFullAdmin, service: TagServiceDep
+) -> Response:
+    await service.delete(tag_id, actor(request, ActorType.ADMIN, admin.id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -99,9 +108,10 @@ async def get_venue_tags(
     "/tags", response_model=CustomResponse[list[TagOut]], summary="Replace the venue's tags (max 5)"
 )
 async def set_venue_tags(
-    body: VenueTagsIn, member: CurrentVenueMember, service: TagServiceDep
+    body: VenueTagsIn, request: Request, member: CurrentVenueMember, service: TagServiceDep
 ) -> CustomResponse[list[TagOut]]:
-    tags = await service.set_venue_tags(member.venue_id, body.tag_ids)
+    who = actor(request, ActorType.VENUE_MEMBER, member.id)
+    tags = await service.set_venue_tags(member.venue_id, body.tag_ids, who)
     return CustomResponse(message="Saved.", data=_out(tags))
 
 
@@ -121,7 +131,8 @@ async def get_venue_items(
     summary="Replace the menu, in order (max 10)",
 )
 async def set_venue_items(
-    body: VenueItemsIn, member: CurrentVenueMember, service: TagServiceDep
+    body: VenueItemsIn, request: Request, member: CurrentVenueMember, service: TagServiceDep
 ) -> CustomResponse[list[TagOut]]:
-    items = await service.set_venue_items(member.venue_id, body.tag_ids)
+    who = actor(request, ActorType.VENUE_MEMBER, member.id)
+    items = await service.set_venue_items(member.venue_id, body.tag_ids, who)
     return CustomResponse(message="Saved.", data=_out(items))

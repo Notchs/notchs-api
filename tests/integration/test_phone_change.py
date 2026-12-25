@@ -6,6 +6,8 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import func, select
 
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor
 from app.modules.users.models import User, UserStatus
 from app.modules.users.phone_change import (
     MAX_CODES_PER_WINDOW,
@@ -80,7 +82,7 @@ async def test_account_moves_to_the_new_number(
     assert await users_with(db, new) == 1  # no second account was made for the new number
     assert meta.texts()[-1] == PHONE_CHANGE_REPLIES[PhoneChangeOutcome.CHANGED]
     me = (await api.get("/me", cookies=cookies)).json()["data"]  # still logged in
-    assert me["totals"]["notches"] == 1
+    assert me["totals"]["total_notchs"] == 1
 
 
 async def test_a_code_works_once(
@@ -203,7 +205,9 @@ async def test_the_same_code_sent_twice_at_once_moves_once(sessions, redis) -> N
         user = User(phone_e164=phone())
         session.add(user)
         await session.commit()
-        started = await PhoneChangeService(session, redis).start(user)
+        started = await PhoneChangeService(session, redis).start(
+            user, who=Actor(ActorType.USER, user.id)
+        )
     assert started is not None
 
     async def attempt(number: str) -> PhoneChangeOutcome:

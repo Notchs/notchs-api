@@ -1,7 +1,7 @@
 """The Notchs team's admin panel: real totals, venues, Notchs and customers.
 
 Changing a venue's status or a customer's status needs the `admin` role; reviewers can look at
-everything and remove fraudulent Notchs. Every change is logged with the admin's id.
+everything and remove fraudulent Notchs. Every change is in the audit log (`who`, the admin).
 """
 
 from datetime import UTC, datetime, time, timedelta
@@ -10,6 +10,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clients.google_maps import GoogleMapsClient
 from app.common.dependencies import PaginationParams
 from app.common.schemas import PaginatedResponse
 from app.common.time import IST, ist_date
@@ -18,8 +19,10 @@ from app.modules.admin_panel.exceptions import (
     AdminCounterNotPairedException,
     AdminCustomerNotFoundException,
     AdminDeleteNotConfirmedException,
+    AdminMapsLinkUnreadableException,
     AdminNotchNotFoundException,
     AdminStatusChangeNotAllowedException,
+    AdminVenueAreaInvalidException,
     AdminVenueNotFoundException,
 )
 from app.modules.admin_panel.repository import AdminPanelRepository
@@ -29,11 +32,15 @@ from app.modules.admin_panel.schemas import (
     AdminVenueRow,
     CustomerStatusTarget,
     OverviewOut,
+    VenueLocationIn,
+    VenueLocationOut,
     VenueStatusTarget,
 )
-from app.modules.admin_users.models import AdminUser
+from app.modules.audit.service import Actor, record
 from app.modules.leaderboards.service import LeaderboardService
+from app.modules.locations.models import Area
 from app.modules.referrals.service import cancel_for_removed_visit
+from app.modules.rewards.redemptions import cancel_waiting_codes
 from app.modules.scans.models import Visit, VisitStatus
 from app.modules.users.deletion import delete_customer
 from app.modules.users.models import User, UserStatus
@@ -71,7 +78,7 @@ class AdminPanelService:
             datetime.combine(today, time(), IST),
             datetime.combine(week_ago, time(), IST),
         )
-        return OverviewOut(as_of=now, **counts)
+        return OverviewOut(calculated_at=now, **counts)
 
     async def venues(
         self, pagination: PaginationParams, *, status: str | None, q: str | None
@@ -97,8 +104,10 @@ class AdminPanelService:
                 and row.last_seen_at is not None
                 and now - row.last_seen_at <= ONLINE_WITHIN,
                 counter_last_seen_at=row.last_seen_at,
-                notchs_total=row.notchs_total,
-                notchs_7d=row.notchs_7d,
+                total_notchs=row.total_notchs,
+                notchs_last_7_days=row.notchs_last_7_days,
+                latitude=row.Venue.latitude,
+                longitude=row.Venue.longitude,
             )
             for row in rows
         ]
@@ -106,7 +115,7 @@ class AdminPanelService:
 
     async def set_venue_status(
         self,
-        admin: AdminUser,
+        who: Actor,
         venue_code: str,
         target: VenueStatusTarget,
         *,
@@ -133,12 +142,65 @@ class AdminPanelService:
         if target == VenueStatus.CLOSED:
             venue.closed_at = now
         paused_or_closed = target in (VenueStatus.PAUSED, VenueStatus.CLOSED)
+        before_reason = venue.status_reason
         venue.status_reason = reason if paused_or_closed else None
         await self.session.flush()
+        await record(
+            self.session,
+            who,
+            "venue.status_changed",
+            "venues",
+            venue.venue_code,
+            before={"status": before, "status_reason": before_reason},
+            after={"status": target, "status_reason": venue.status_reason},
+        )
         logger.info(
-            "Admin %s changed venue %s from %s to %s", admin.id, venue.venue_code, before, target
+            "Admin %s changed venue %s from %s to %s", who.id, venue.venue_code, before, target
         )
         return venue
+
+    async def set_venue_location(
+        self, who: Actor, venue_code: str, body: VenueLocationIn, maps: GoogleMapsClient
+    ) -> VenueLocationOut:
+        latitude, longitude = body.latitude, body.longitude
+        if body.google_maps_url is not None:
+            # Before the venue's row is locked, so nothing waits on Google.
+            pin = await maps.find_pin(body.google_maps_url)
+            if pin is None:
+                raise AdminMapsLinkUnreadableException()
+            latitude, longitude = pin
+        venue = await self.repository.venue_by_code(venue_code, for_update=True)
+        if venue is None:
+            raise AdminVenueNotFoundException()
+        area_id = body.area_id or venue.area_id
+        area = await self.session.get(Area, area_id) if area_id else None
+        if body.area_id is not None and (area is None or area.city_id != venue.city_id):
+            raise AdminVenueAreaInvalidException()
+        old_area = await self.session.get(Area, venue.area_id) if venue.area_id else None
+        before = _location(venue, old_area)
+        venue.area_id = area_id
+        if latitude is not None:
+            venue.latitude, venue.longitude = latitude, longitude
+        await self.session.flush()
+        after = _location(venue, area)
+        changed = [key for key in after if after[key] != before[key]]
+        if changed:
+            await record(
+                self.session,
+                who,
+                "venue.location_changed",
+                "venues",
+                venue.venue_code,
+                before={key: before[key] for key in changed},
+                after={key: after[key] for key in changed},
+            )
+        logger.info("Admin %s set the location of venue %s", who.id, venue.venue_code)
+        return VenueLocationOut(
+            venue_code=venue.venue_code,
+            latitude=venue.latitude,
+            longitude=venue.longitude,
+            area=area.name if area else None,
+        )
 
     async def notchs(
         self, pagination: PaginationParams, *, venue_code: str | None, status: str | None
@@ -156,7 +218,7 @@ class AdminPanelService:
         return PaginatedResponse.build(items, total, pagination.page, pagination.size)
 
     async def revoke(
-        self, admin: AdminUser, venue_code: str, notch_no: int, reason: str
+        self, who: Actor, venue_code: str, notch_no: int, reason: str
     ) -> AdminNotchRow:
         """Remove a fraudulent Notch: it stops counting for ranks, rewards and the venue's
         numbers. Doing it twice changes nothing."""
@@ -168,16 +230,27 @@ class AdminPanelService:
             raise AdminNotchNotFoundException()
         points = await self.repository.visit_points(visit.id)
         if visit.status != VisitStatus.REVOKED:
+            before = visit.status
             visit.status = VisitStatus.REVOKED
             visit.revoked_at = datetime.now(UTC)
             visit.revoked_reason = reason
-            visit.revoked_by_admin_id = admin.id
+            visit.revoked_by_admin_id = who.id
             await self.session.flush()
-            # The reason is admin-written text: stored, not logged.
-            logger.info(
-                "Admin %s removed Notch %s at venue %s", admin.id, notch_no, venue.venue_code
+            await record(
+                self.session,
+                who,
+                "visit.revoked",
+                "visits",
+                f"{venue.venue_code}/{notch_no}",
+                before={"status": before},
+                after={"status": VisitStatus.REVOKED, "revoked_reason": reason},
             )
+            # The reason is admin-written text: stored and audited, not logged.
+            logger.info("Admin %s removed Notch %s at venue %s", who.id, notch_no, venue.venue_code)
             await cancel_for_removed_visit(self.session, visit.id)
+            # Its 10 points at the place stop counting: codes waiting there are cancelled.
+            if visit.user_id is not None:
+                await cancel_waiting_codes(self.session, visit.user_id, venue_id=visit.venue_id)
             # Ranks are rebuilt from the database every hour; take the points off now too.
             if visit.user_id is not None:
                 try:
@@ -199,11 +272,11 @@ class AdminPanelService:
             AdminCustomerRow(
                 handle=row.User.handle,
                 name=row.User.name,
-                phone_last4=f"…{row.User.phone_e164[-4:]}",
+                phone_last_4_digits=f"…{row.User.phone_e164[-4:]}",
                 city=row.city,
                 status=row.User.status,
-                founding_member_no=row.User.founding_member_no,
-                notchs=row.notchs,
+                founding_member_number=row.User.founding_member_no,
+                total_notchs=row.total_notchs,
                 joined_at=row.User.created_at,
                 last_seen_at=row.User.last_seen_at,
             )
@@ -213,7 +286,7 @@ class AdminPanelService:
 
     async def set_customer_status(
         self,
-        admin: AdminUser,
+        who: Actor,
         handle: str,
         target: CustomerStatusTarget,
         *,
@@ -224,6 +297,7 @@ class AdminPanelService:
             raise AdminCustomerNotFoundException()
         if user.status == target:
             return
+        before = user.status
         user.status = target
         if target == UserStatus.BLOCKED:
             # Every block says when and why (the panel may not ask for a reason yet).
@@ -232,17 +306,36 @@ class AdminPanelService:
         else:
             user.blocked_at = user.blocked_reason = None
         await self.session.flush()
-        logger.info("Admin %s set customer %s to %s", admin.id, user.id, target)
+        await record(
+            self.session,
+            who,
+            "customer.status_changed",
+            "users",
+            str(user.id),
+            before={"status": before},
+            after={"status": target, "blocked_reason": user.blocked_reason},
+        )
+        logger.info("Admin %s set customer %s to %s", who.id, user.id, target)
 
-    async def delete_customer(self, admin: AdminUser, handle: str, confirm: str) -> None:
+    async def delete_customer(self, who: Actor, handle: str, confirm: str) -> None:
         """When a customer asks support to delete their account (users/deletion.py)."""
         if confirm.strip().lower().lstrip("@") != handle:
             raise AdminDeleteNotConfirmedException()
         user = await self.repository.customer_by_handle(handle)
         if user is None or user.status == UserStatus.DELETED:
             raise AdminCustomerNotFoundException()
-        await delete_customer(self.session, self.redis, user.id)
-        logger.info("Admin %s deleted customer %s on request", admin.id, user.id)
+        # Audited inside, with the deletion (the account's id only).
+        await delete_customer(self.session, self.redis, user.id, who=who)
+        logger.info("Admin %s deleted customer %s on request", who.id, user.id)
+
+
+def _location(venue: Venue, area: Area | None) -> dict[str, object]:
+    """For the audit entry: the pin, and the area by name (not its id)."""
+    return {
+        "latitude": venue.latitude,
+        "longitude": venue.longitude,
+        "area": area.name if area else None,
+    }
 
 
 def _notch_row(
@@ -251,11 +344,11 @@ def _notch_row(
     return AdminNotchRow(
         venue_code=venue_code,
         venue_name=venue_name,
-        notch_no=visit.notch_no,
+        notch_number=visit.notch_no,
         customer_handle=handle,
         visit_date=visit.visit_date,
         visited_at=visit.visited_at,
-        visit_no_at_venue=visit.visit_no_at_venue,
+        visit_number_here=visit.visit_no_at_venue,
         status=visit.status,
         points=points,
     )

@@ -5,6 +5,7 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -97,6 +98,15 @@ async def add_message(session: AsyncSession, user: User) -> WhatsAppMessage:
     session.add(message)
     await session.flush()
     return message
+
+
+async def make_secret_unreadable(session: AsyncSession, venue: Venue, secret: str) -> CounterDevice:
+    """As if the counter was paired through an API with another TOTP_ENCRYPTION_KEY."""
+    counter = await session.scalar(select(CounterDevice).where(CounterDevice.venue_id == venue.id))
+    assert counter is not None
+    counter.totp_secret_enc = Fernet(Fernet.generate_key()).encrypt(secret.encode()).decode()
+    await session.flush()
+    return counter
 
 
 @pytest.fixture
@@ -294,6 +304,24 @@ async def test_venue_without_a_working_counter(db, redis, customer, live, change
     result = await send(db, redis, customer, venue, live_code(secret))
 
     await assert_rejected(db, result, RejectReason.VENUE_UNAVAILABLE)
+
+
+async def test_counter_secret_from_another_key(db, redis, customer, live, caplog) -> None:
+    venue, secret = live
+    counter = await make_secret_unreadable(db, venue, secret)
+
+    # More tries than wrong codes allow: the customer guessed nothing, so none are used up.
+    for _ in range(MAX_WRONG_CODES + 1):
+        result = await send(db, redis, customer, venue, live_code(secret))
+        await assert_rejected(db, result, RejectReason.VENUE_UNAVAILABLE)
+    assert result.scan_session.counter_device_id == counter.id
+    # The log names the counter to pair again, and never the customer or the secret.
+    assert str(counter.id) in caplog.text and venue.venue_code in caplog.text
+    assert customer.phone_e164 not in caplog.text and secret not in caplog.text
+
+    counter.totp_secret_enc = crypto.encrypt(secret)  # paired again
+    await db.flush()
+    assert (await send(db, redis, customer, venue, live_code(secret))).verified
 
 
 async def test_wrong_code(db, redis, customer, live) -> None:

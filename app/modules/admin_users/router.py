@@ -2,13 +2,15 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 
 from app.common.dependencies import DBSession, RedisClient
 from app.common.schemas import CustomResponse, PublicCode
 from app.jobs.email import EmailQueue, get_email_queue
 from app.modules.admin_users.schemas import AdminUserIn, AdminUserOut, AdminUserUpdate
 from app.modules.admin_users.service import AdminUserService
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor
 from app.modules.auth.admin_auth import AdminAuthService
 from app.modules.auth.dependencies import CurrentFullAdmin
 
@@ -37,12 +39,13 @@ async def list_admins(
 )
 async def invite(
     body: AdminUserIn,
-    actor: CurrentFullAdmin,
+    request: Request,
+    me: CurrentFullAdmin,
     admins: ServiceDep,
     background: BackgroundTasks,
     emails: EmailQueueDep,
 ) -> CustomResponse[AdminUserOut]:
-    admin, message = await admins.invite(actor, body)
+    admin, message = await admins.invite(me, body, who=actor(request, ActorType.ADMIN, me.id))
     background.add_task(emails.enqueue, message)
     return CustomResponse(
         message=f"Added. {admin.email} will get a link to set a password.", data=admin
@@ -55,9 +58,14 @@ async def invite(
     summary="Change an admin's role, or turn them off (logs them out) or back on",
 )
 async def update(
-    code: PublicCode, body: AdminUserUpdate, actor: CurrentFullAdmin, admins: ServiceDep
+    code: PublicCode,
+    body: AdminUserUpdate,
+    request: Request,
+    me: CurrentFullAdmin,
+    admins: ServiceDep,
 ) -> CustomResponse[AdminUserOut]:
-    return CustomResponse(message="Saved.", data=await admins.update(actor, code, body))
+    who = actor(request, ActorType.ADMIN, me.id)
+    return CustomResponse(message="Saved.", data=await admins.update(me, code, body, who=who))
 
 
 @router.post(
@@ -67,10 +75,12 @@ async def update(
 )
 async def new_link(
     code: PublicCode,
-    actor: CurrentFullAdmin,
+    request: Request,
+    me: CurrentFullAdmin,
     admins: ServiceDep,
     background: BackgroundTasks,
     emails: EmailQueueDep,
 ) -> CustomResponse[None]:
-    background.add_task(emails.enqueue, await admins.new_link(actor, code))
+    who = actor(request, ActorType.ADMIN, me.id)
+    background.add_task(emails.enqueue, await admins.new_link(me, code, who=who))
     return CustomResponse(message="Sent a new link.")

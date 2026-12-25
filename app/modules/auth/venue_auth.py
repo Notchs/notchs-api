@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.email import EmailMessage
 from app.core.config import settings
+from app.modules.audit.service import Actor, record
 from app.modules.auth import messages
 from app.modules.auth.emails import is_disposable, normalize_email
 from app.modules.auth.enums import OtpPurpose, SubjectType
@@ -83,21 +84,21 @@ class VenueAuthService:
         self.codes = EmailCodes(redis)
 
     async def login(
-        self, email: str, password: str, *, ip: str | None, user_agent: str | None
+        self, email: str, password: str, *, who: Actor, user_agent: str | None
     ) -> LoggedIn:
         return await self._with_venue(
-            await self.passwords.login(email, password, ip=ip, user_agent=user_agent)
+            await self.passwords.login(email, password, who=who, user_agent=user_agent)
         )
 
     async def set_password(
-        self, raw_token: str, password: str, *, ip: str | None, user_agent: str | None
+        self, raw_token: str, password: str, *, who: Actor, user_agent: str | None
     ) -> LoggedIn:
         return await self._with_venue(
-            await self.passwords.set_password(raw_token, password, ip=ip, user_agent=user_agent)
+            await self.passwords.set_password(raw_token, password, who=who, user_agent=user_agent)
         )
 
-    async def forgot_password(self, email: str, *, ip: str | None) -> EmailMessage | None:
-        return await self.passwords.forgot_password(email, ip=ip)
+    async def forgot_password(self, email: str, *, who: Actor) -> EmailMessage | None:
+        return await self.passwords.forgot_password(email, who=who)
 
     async def change_password(
         self,
@@ -105,33 +106,37 @@ class VenueAuthService:
         current_password: str,
         new_password: str,
         *,
-        ip: str | None,
+        who: Actor,
         user_agent: str | None,
     ) -> tuple[LoggedIn, EmailMessage]:
         login, notice = await self.passwords.change_password(
-            member, current_password, new_password, ip=ip, user_agent=user_agent
+            member, current_password, new_password, who=who, user_agent=user_agent
         )
         return await self._with_venue(login), notice
 
     async def request_email_change(
-        self, member: VenueMember, new_email: str, current_password: str, *, ip: str | None
+        self, member: VenueMember, new_email: str, current_password: str, *, who: Actor
     ) -> EmailMessage | None:
         """Step 1: check the password and email a code to the NEW address. Returns None (and
         sends nothing) when another login already uses that address, so the answer never
-        reveals who is registered."""
-        await self.passwords.verify_current_password(member, current_password)
+        reveals who is registered. The audit entry says which happened, never the address."""
+        await self.passwords.verify_current_password(member, current_password, who=who)
         new_email = normalize_email(new_email)
         if new_email == member.email:
             raise EmailUnchangedException()
         if is_disposable(new_email):
             raise EmailNotAllowedException()
         if await self._email_taken(new_email):
+            await self._record_email(who, member, "auth.email_change_requested", "address_taken")
             return None
-        code = await self.codes.issue(OtpPurpose.EMAIL_CHANGE, new_email, ip=ip or "unknown")
+        code = await self.codes.issue(OtpPurpose.EMAIL_CHANGE, new_email, ip=who.ip or "unknown")
         await self.redis.set(_pending_key(member), new_email, ex=PENDING_EMAIL_TTL_SECONDS)
+        await self._record_email(who, member, "auth.email_change_requested", "code_sent")
         return messages.email_code_email(to=new_email, code=code, purpose=EMAIL_CHANGE_CODE_PURPOSE)
 
-    async def confirm_email_change(self, member: VenueMember, code: str) -> EmailMessage:
+    async def confirm_email_change(
+        self, member: VenueMember, code: str, *, who: Actor
+    ) -> EmailMessage:
         """Step 2: check the code and switch the login email. Sessions stay. Returns the notice
         for the OLD address."""
         new_email = await self.redis.get(_pending_key(member))
@@ -149,6 +154,7 @@ class VenueAuthService:
         except IntegrityError as exc:
             raise EmailTakenException() from exc
         await self.redis.delete(_pending_key(member))
+        await record(self.session, who, "auth.email_changed", "venue_members", str(member.id))
         return messages.email_changed_email(to=old_email, name=member.name, new_email=new_email)
 
     async def welcome_email(self, member: VenueMember, venue: Venue) -> EmailMessage:
@@ -163,6 +169,13 @@ class VenueAuthService:
         if venue is None:  # the FK makes this impossible; keeps the type checker honest
             raise AccountInactiveException()
         return venue
+
+    async def _record_email(
+        self, who: Actor, member: VenueMember, action: str, result: str
+    ) -> None:
+        await record(
+            self.session, who, action, "venue_members", str(member.id), after={"result": result}
+        )
 
     async def _email_taken(self, email: str) -> bool:
         return bool(await self.session.scalar(select(exists().where(VenueMember.email == email))))

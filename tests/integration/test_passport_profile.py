@@ -11,6 +11,8 @@ from PIL import Image
 from sqlalchemy import select
 
 from app.common.time import ist_date
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor
 from app.modules.consents.models import Consent
 from app.modules.locations.models import City, CityStatus
 from app.modules.passport.service import MAX_PHOTOS_PER_HOUR
@@ -61,7 +63,8 @@ async def test_profile_has_my_number_and_an_empty_age_section(api: AsyncClient, 
     assert data["age"] == {
         "birth_date": None,
         "age_range": None,
-        "adult_confirmed_at": None,
+        "confirmed_18_plus_at": None,
+        "adult_confirmed_at": None,  # the old name
         "consent_text": BIRTHDAY_CONSENT_TEXT,
         "consent_version": BIRTHDAY_CONSENT_VERSION,
     }
@@ -151,7 +154,7 @@ async def test_places_by_kind_most_visited_first(api: AsyncClient, db, redis) ->
 
     assert response.status_code == 200, response.text
     groups = response.json()["data"]
-    assert [(g["niche"], g["places"], g["visits"]) for g in groups] == [
+    assert [(g["category"], g["places"], g["visits"]) for g in groups] == [
         ("cafe", 1, 3),
         ("restaurant", 1, 1),  # the removed Notch doesn't count
     ]
@@ -188,14 +191,14 @@ async def test_notchs_by_city_and_area(api: AsyncClient, db, redis) -> None:
 
     assert response.status_code == 200, response.text
     cities = response.json()["data"]
-    assert [(c["city"]["id"], c["notchs"], c["places"]) for c in cities] == [
+    assert [(c["city"]["id"], c["total_notchs"], c["places"]) for c in cities] == [
         (str(first.city_id), 3, 2),
         (str(rajkot.id), 1, 1),
     ]
-    assert [(a["area"]["name"], a["notchs"], a["places"]) for a in cities[0]["areas"]] == [
+    assert [(a["area"]["name"], a["total_notchs"], a["places"]) for a in cities[0]["areas"]] == [
         ("Bodakdev", 3, 2)
     ]
-    assert cities[1]["areas"] == [{"area": None, "notchs": 1, "places": 1}]
+    assert cities[1]["areas"] == [{"area": None, "total_notchs": 1, "notchs": 1, "places": 1}]
 
 
 # --- profile picture -------------------------------------------------------------------------
@@ -319,7 +322,8 @@ async def test_deleting_the_account_removes_the_picture_and_birthday(
     assert (await upload(api, cookies, picture())).status_code == 200
     user_id = user.id
 
-    assert await delete_customer(db, redis, user_id, storage=storage)
+    who = Actor(ActorType.USER, user_id)
+    assert await delete_customer(db, redis, user_id, who=who, storage=storage)
 
     await db.refresh(user)
     assert (user.birth_date, user.photo_s3_key) == (None, None)

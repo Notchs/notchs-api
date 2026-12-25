@@ -10,6 +10,8 @@ from app.common.http import client_ip, user_agent
 from app.common.schemas import CustomResponse
 from app.jobs.email import EmailQueue, get_email_queue
 from app.modules.admin_users.models import AdminUser
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor, visitor
 from app.modules.auth.admin_auth import AdminAuthService
 from app.modules.auth.cookies import set_session_cookies
 from app.modules.auth.dependencies import CurrentAdmin
@@ -66,7 +68,7 @@ async def login(
     body: LoginIn, request: Request, response: Response, auth: AdminAuthServiceDep
 ) -> CustomResponse[AdminMeOut]:
     login = await auth.login(
-        body.email, body.password, ip=client_ip(request), user_agent=user_agent(request)
+        body.email, body.password, who=visitor(request), user_agent=user_agent(request)
     )
     return CustomResponse(message="Logged in.", data=_logged_in(response, login))
 
@@ -80,7 +82,7 @@ async def set_password(
     body: SetPasswordIn, request: Request, response: Response, auth: AdminAuthServiceDep
 ) -> CustomResponse[AdminMeOut]:
     login = await auth.set_password(
-        body.token, body.password, ip=client_ip(request), user_agent=user_agent(request)
+        body.token, body.password, who=visitor(request), user_agent=user_agent(request)
     )
     return CustomResponse(message="Password set.", data=_logged_in(response, login))
 
@@ -102,7 +104,7 @@ async def forgot_password(
     ip = client_ip(request)
     if not await turnstile.verify(body.turnstile_token, ip=ip):
         raise CaptchaFailedException()
-    message = await auth.forgot_password(body.email, ip=ip)
+    message = await auth.forgot_password(body.email, who=visitor(request))
     if message is not None:
         background.add_task(emails.enqueue, message)
     return CustomResponse(
@@ -133,7 +135,7 @@ async def change_password(
         admin,
         body.current_password,
         body.new_password,
-        ip=client_ip(request),
+        who=actor(request, ActorType.ADMIN, admin.id),
         user_agent=user_agent(request),
     )
     background.add_task(emails.enqueue, notice)

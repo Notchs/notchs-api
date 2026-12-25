@@ -38,12 +38,15 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.whatsapp import WhatsAppClient
 from app.common.phone import masked_phone
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor, record
 from app.modules.auth.customer_auth import LINK_WINDOW_SECONDS, CustomerAuthService
 from app.modules.auth.enums import TokenType
 from app.modules.auth.exceptions import AuthRateLimitedException, TokenInvalidException
@@ -54,6 +57,7 @@ from app.modules.consents.models import ConsentChannel, ConsentPurpose
 from app.modules.consents.service import record_user_consent
 from app.modules.leaderboards.service import LeaderboardService, Period
 from app.modules.locations.models import City
+from app.modules.rewards.customer import newly_ready_reward
 from app.modules.scans import replies
 from app.modules.scans.niches import niche_of
 from app.modules.scans.parser import NoCode, Scan, parse
@@ -210,10 +214,11 @@ async def find_or_create_customer(
     name = clean_name(profile_name)
     handles = UserRepository(session)
     user = None
+    created = False
     for _ in range(HANDLE_ATTEMPTS):
         # Any conflict is skipped: the phone number (they exist already), or the handle, when
         # another new customer took the same one a moment ago. Then a new handle is tried.
-        await session.execute(
+        result = await session.execute(
             insert(User)
             .values(
                 phone_e164=phone_e164,
@@ -222,10 +227,21 @@ async def find_or_create_customer(
             )
             .on_conflict_do_nothing()
         )
+        created = result.rowcount == 1  # type: ignore[attr-defined]
         user = await session.scalar(select(User).where(User.phone_e164 == phone_e164))
         if user is not None:
             break
     assert user is not None
+    if created:
+        # The account's id only: never the number or the name.
+        await record(
+            session,
+            Actor(ActorType.USER, user.id),
+            "customer.created",
+            "users",
+            str(user.id),
+            after={"via": "whatsapp"},
+        )
     if user.name is None and name is not None:
         user.name = name
     return user
@@ -365,8 +381,15 @@ class WhatsAppBot:
         agreed = user.consent_at is not None
         link = await self._link_if_possible(session, user) if agreed else None
         rank_line = await self._add_to_leaderboard(session, user, result, venue)
+        reward = await self._reward_ready(session, user, venue) if agreed else None
         text = replies.stamp_text(
-            venue.name, result.visit.notch_no, result.points_earned, link, rank_line, agreed=agreed
+            venue.name,
+            result.visit.notch_no,
+            result.points_earned,
+            link,
+            rank_line,
+            agreed=agreed,
+            reward_name=reward,
         )
         image = settings.WHATSAPP_STAMP_IMAGE_URL
         if image:
@@ -387,6 +410,18 @@ class WhatsAppBot:
                 try_rows(result.visit.id, items),
                 user_id=user.id,
             )
+
+    async def _reward_ready(self, session: AsyncSession, user: User, venue: Venue) -> str | None:
+        """A reward at this place that this Notch just made ready. Part of this free reply only;
+        the visit is saved already, so a failure here only costs the line."""
+        try:
+            # Read-only, in a savepoint: an error can't spoil the session the reply still uses.
+            async with session.begin_nested():
+                reward = await newly_ready_reward(session, user.id, venue)
+        except SQLAlchemyError:
+            logger.exception("Reward line skipped for venue %s", venue.venue_code)
+            return None
+        return reward.name if reward else None
 
     async def _add_to_leaderboard(
         self, session: AsyncSession, user: User, result: ScanResult, venue: Venue
@@ -487,6 +522,14 @@ class WhatsAppBot:
             wording=consent_text(),
             channel=ConsentChannel.WHATSAPP,
             accepted_at=now,
+        )
+        await record(
+            session,
+            Actor(ActorType.USER, user.id),
+            "customer.consent_given",
+            "users",
+            str(user.id),
+            after={"purpose": ConsentPurpose.PRIVACY_NOTICE, "version": CONSENT_VERSION},
         )
         await session.refresh(user)
         link = await self._link_if_possible(session, user)

@@ -26,15 +26,24 @@ from app.db.session import AsyncSessionLocal, engine
 from app.jobs.email import EmailQueue
 from app.modules.admin_users.models import AdminRole, AdminUser
 from app.modules.admin_users.roles import built_in_role
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor, record
 from app.modules.auth.admin_auth import AdminAuthService
 from app.modules.auth.emails import check_email
 from app.modules.leaderboards.service import LeaderboardService
 
+# Someone with a shell on the server: the audit log says "system".
+CLI = Actor(ActorType.SYSTEM, None)
 
-async def _send_invite(session: AsyncSession, admin: AdminUser) -> str:
-    """Commit the new link, then queue its email (a running API or job worker sends it).
-    Returns the text, which is also printed, so the link works before the email arrives."""
+
+async def _send_invite(
+    session: AsyncSession, admin: AdminUser, action: str, **after: object
+) -> str:
+    """Commit the new link and its audit entry, then queue the email (a running API or job
+    worker sends it). Returns the text, which is also printed, so the link works before the
+    email arrives."""
     message = await AdminAuthService(session, redis_client).invite_email(admin)
+    await record(session, CLI, action, "admin_users", str(admin.id), after={"via": "cli"} | after)
     await session.commit()
     await EmailQueue(redis_client).enqueue(message)
     return message.text
@@ -49,7 +58,7 @@ async def create_admin(email: str, name: str, role: AdminRole) -> int:
         admin = AdminUser(email=email, name=name.strip(), role=await built_in_role(session, role))
         session.add(admin)
         await session.flush()
-        text = await _send_invite(session, admin)
+        text = await _send_invite(session, admin, "admin.invited", role=role)
     print(f"Created {role.value} {admin.admin_user_code} <{email}>.\n\n{text}")
     return 0
 
@@ -61,7 +70,7 @@ async def admin_link(email: str) -> int:
         if admin is None:
             print(f"No admin with {email}. Use create-admin.")
             return 1
-        text = await _send_invite(session, admin)
+        text = await _send_invite(session, admin, "admin.link_sent")
     print(f"New set-password link for {email} (older links stop working).\n\n{text}")
     return 0
 

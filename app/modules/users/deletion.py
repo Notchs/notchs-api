@@ -21,11 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clients.storage import PhotoStorage, StorageError, get_photo_storage
 from app.core.logging import get_logger
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor, record
 from app.modules.auth.models import AuthToken
 from app.modules.claims.models import VisitClaim
 from app.modules.consents.service import delete_user_consents
 from app.modules.leaderboards.service import KEY_PATTERN
 from app.modules.referrals.models import Referral, StarPointsEntry
+from app.modules.rewards.redemptions import cancel_waiting_codes
 from app.modules.users.handles import free_handle
 from app.modules.users.models import User, UserStatus, UserTheme
 from app.modules.users.repository import UserRepository
@@ -41,10 +44,14 @@ async def delete_customer(
     redis: Redis,
     user_id: uuid.UUID,
     *,
+    who: Actor,
     now: datetime | None = None,
     storage: PhotoStorage | None = None,
 ) -> bool:
-    """Wipe the customer and commit. False if they were already deleted."""
+    """Wipe the customer and commit. False if they were already deleted.
+
+    The audit entry is saved with the deletion: the account's id only (the row is now an empty
+    shell, and the log keeps nothing about them), and whether they or support asked."""
     now = now or datetime.now(UTC)
     storage = storage or get_photo_storage()
     user = await session.scalar(
@@ -62,6 +69,8 @@ async def delete_customer(
     await delete_user_consents(session, user.id)
     await session.execute(delete(VisitClaim).where(VisitClaim.user_id == user.id))
     await session.execute(delete(StarPointsEntry).where(StarPointsEntry.user_id == user.id))
+    # Claimed rewards stay, anonymous like visits; a code still waiting is cancelled.
+    await cancel_waiting_codes(session, user.id, now=now)
     await session.execute(
         delete(Referral).where(
             or_(Referral.referrer_id == user.id, Referral.referred_id == user.id)
@@ -91,6 +100,8 @@ async def delete_customer(
     user.theme = UserTheme.LIGHT
     user.status = UserStatus.DELETED
     user.deleted_at = now
+    by = "self" if who.type == ActorType.USER else "support"
+    await record(session, who, "customer.deleted", "users", str(user.id), after={"by": by})
     await session.commit()
     logger.info("Customer %s deleted their account", user.id)
 

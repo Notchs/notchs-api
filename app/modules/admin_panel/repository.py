@@ -63,7 +63,7 @@ class AdminPanelRepository:
             "customers": await self.count(
                 select(func.count()).select_from(User).where(User.deleted_at.is_(None))
             ),
-            "customers_new_7d": await self.count(
+            "new_customers_last_7_days": await self.count(
                 select(func.count())
                 .select_from(User)
                 .where(User.deleted_at.is_(None), User.created_at >= week_start)
@@ -71,7 +71,7 @@ class AdminPanelRepository:
             "notchs_today": await self.count(
                 select(func.count()).select_from(Visit).where(valid, Visit.visit_date == today)
             ),
-            "notchs_7d": await self.count(
+            "notchs_last_7_days": await self.count(
                 select(func.count()).select_from(Visit).where(valid, Visit.visit_date >= week_ago)
             ),
             "scans_refused_today": await self.count(
@@ -109,8 +109,8 @@ class AdminPanelRepository:
                 Area.name.label("area"),
                 CounterDevice.token_hash.is_not(None).label("paired"),
                 CounterDevice.last_seen_at,
-                func.coalesce(counts.c.total, 0).label("notchs_total"),
-                func.coalesce(counts.c.week, 0).label("notchs_7d"),
+                func.coalesce(counts.c.total, 0).label("total_notchs"),
+                func.coalesce(counts.c.week, 0).label("notchs_last_7_days"),
             )
             .outerjoin(Area, Area.id == Venue.area_id)
             .outerjoin(
@@ -201,13 +201,17 @@ class AdminPanelRepository:
         self, *, status: str | None, q: str | None, offset: int, limit: int
     ) -> tuple[Sequence[Row[Any]], int]:
         counts = (
-            select(Visit.user_id, func.count().label("notchs"))
+            select(Visit.user_id, func.count().label("total_notchs"))
             .where(Visit.status == VisitStatus.VALID)
             .group_by(Visit.user_id)
             .subquery()
         )
         query = (
-            select(User, City.name.label("city"), func.coalesce(counts.c.notchs, 0).label("notchs"))
+            select(
+                User,
+                City.name.label("city"),
+                func.coalesce(counts.c.total_notchs, 0).label("total_notchs"),
+            )
             .outerjoin(City, City.id == User.city_id)
             .outerjoin(counts, counts.c.user_id == User.id)
             .where(User.deleted_at.is_(None))

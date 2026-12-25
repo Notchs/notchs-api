@@ -2,10 +2,12 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from app.common.dependencies import DBSession
 from app.common.schemas import CustomResponse
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor
 from app.modules.auth.dependencies import CurrentUser
 from app.modules.referrals.schemas import InviterIn, ReferralOut
 from app.modules.referrals.service import ReferralService
@@ -33,7 +35,8 @@ async def card(user: CurrentUser, referrals: ReferralDep) -> CustomResponse[Refe
     summary="Add who invited me (their invite code), once, in my first 14 days",
 )
 async def add_inviter(
-    body: InviterIn, user: CurrentUser, referrals: ReferralDep
+    body: InviterIn, request: Request, user: CurrentUser, referrals: ReferralDep
 ) -> CustomResponse[ReferralOut]:
-    await referrals.add_inviter(user, body.code)
+    who = actor(request, ActorType.USER, user.id)
+    await referrals.add_inviter(user, body.invite_code, who=who)
     return CustomResponse(message="Thanks! Saved.", data=await referrals.card(user))

@@ -20,6 +20,7 @@ from app.common.ids import new_uuid
 from app.common.time import ist_date
 from app.core.config import settings
 from app.core.logging import get_logger
+from app.modules.audit.service import Actor, record
 from app.modules.referrals.exceptions import (
     ReferralCodeInvalidException,
     ReferralNotAllowedException,
@@ -70,16 +71,18 @@ class ReferralService:
             .where(Referral.referred_id == user.id)
         )
         return ReferralOut(
-            code=user.handle,
-            link=invite_link(user.handle),
+            invite_code=user.handle,
+            invite_link=invite_link(user.handle),
             star_points=star_points or 0,
-            invited=invited,
-            rewarded=rewarded,
+            friends_invited=invited,
+            friends_notched=rewarded,
             invited_by=inviter,
             can_add_inviter=inviter is None and now - user.created_at <= ADD_INVITER_WITHIN,
         )
 
-    async def add_inviter(self, user: User, code: str, now: datetime | None = None) -> None:
+    async def add_inviter(
+        self, user: User, code: str, *, who: Actor, now: datetime | None = None
+    ) -> None:
         now = now or datetime.now(UTC)
         if now - user.created_at > ADD_INVITER_WITHIN:
             raise ReferralNotAllowedException()
@@ -108,6 +111,15 @@ class ReferralService:
         )
         if added is None:  # already has an inviter (a double submit lands here too)
             raise ReferralNotAllowedException()
+        # Both accounts by id: the admin page shows handles, never names or numbers.
+        await record(
+            self.session,
+            who,
+            "referral.inviter_added",
+            "users",
+            str(user.id),
+            after={"inviter": inviter.id},
+        )
         logger.info("Customer %s added inviter %s", user.id, inviter.id)
         # Already notched before adding the inviter: reward now.
         await reward_first_notch(self.session, user.id, now=now, require_visit=True)

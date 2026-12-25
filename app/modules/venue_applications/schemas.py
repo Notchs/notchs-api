@@ -3,52 +3,19 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Self
-from urllib.parse import urlsplit
+from typing import ClassVar, Self
 
-from pydantic import AfterValidator, Field, model_validator
+from pydantic import AliasChoices, Field, model_validator
 
+from app.common.google_maps import GoogleMapsUrl
 from app.common.phone import Phone
-from app.common.schemas import BaseSchema, EntitySchema, PublicCode
+from app.common.schemas import BaseSchema, EntitySchema, PublicCode, RenamedFieldsSchema
 from app.modules.auth.emails import Email
 from app.modules.venue_applications.models import ApplicationStatus
 from app.modules.venues.models import VenueCategory
 from app.modules.venues.schemas import Latitude, Longitude
 
-MAX_MAPS_URL_LENGTH = 500
 MAX_NOTES_LENGTH = 1000
-
-# Exact hosts only, so a look-alike domain can never pass.
-_MAPS_SHORT_HOSTS = {"maps.app.goo.gl"}  # what Google Maps' Share button produces
-_GOO_GL_HOSTS = {"goo.gl", "www.goo.gl"}  # older short links, /maps/... only
-_MAPS_HOSTS = {"maps.google.com", "maps.google.co.in"}
-_GOOGLE_HOSTS = {"google.com", "www.google.com", "google.co.in", "www.google.co.in"}
-
-
-def _is_google_host(host: str) -> bool:
-    return host in _GOOGLE_HOSTS
-
-
-def check_google_maps_url(value: str) -> str:
-    url = value.strip()
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    if parts.scheme != "https" or not host:
-        raise ValueError("Paste the https:// link from Google Maps' Share button")
-    is_maps = (
-        host in _MAPS_SHORT_HOSTS
-        or host in _MAPS_HOSTS
-        or (host in _GOO_GL_HOSTS and parts.path.startswith("/maps"))
-        or (_is_google_host(host) and parts.path.startswith("/maps"))
-    )
-    if not is_maps:
-        raise ValueError("This is not a Google Maps link")
-    return url
-
-
-GoogleMapsUrl = Annotated[
-    str, Field(max_length=MAX_MAPS_URL_LENGTH), AfterValidator(check_google_maps_url)
-]
 
 
 class ApplicationCreate(BaseSchema):
@@ -85,8 +52,10 @@ class ApplicationCreated(BaseSchema):
     application_code: PublicCode
 
 
-class ApplicationOut(EntitySchema):
+class ApplicationOut(RenamedFieldsSchema, EntitySchema):
     """One application, for the admin panel."""
+
+    OLD_NAMES: ClassVar = {"phone_e164": "phone"}
 
     application_code: PublicCode
     status: ApplicationStatus
@@ -99,7 +68,7 @@ class ApplicationOut(EntitySchema):
     landmark: str | None
     contact_name: str
     email: str
-    phone_e164: str
+    phone: str = Field(validation_alias=AliasChoices("phone", "phone_e164"))
     notes: str | None
     email_verified_at: datetime
     reviewed_by_admin_id: uuid.UUID | None

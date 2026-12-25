@@ -6,7 +6,7 @@
 
 - [ ] Branched from the latest `development`; this PR goes **into `development`**
 - [ ] CI is green (ruff, format, tests, single Alembic head, migrations up/down/up)
-- [ ] Migrations tried in my own `dev_<name>` schema first; nothing run against `public` by hand
+- [ ] Migrations tried on the offline Postgres first; nothing run against `public` by hand
 - [ ] New endpoints have tests; public endpoints have Turnstile, a rate limit and validation
 - [ ] No secrets, `.env` files, dumps or personal data in code, tests, fixtures or logs
 - [ ] No customer phone numbers returned to venue, public or admin-list endpoints

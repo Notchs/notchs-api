@@ -4,11 +4,11 @@ customer's own `GET /me` (team decision, 18 Nov 2026), never in anything another
 import re
 import uuid
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import Field, field_validator
 
-from app.common.schemas import BaseSchema
+from app.common.schemas import BaseSchema, RenamedFieldsSchema
 from app.modules.users.handles import MAX_NAME_LENGTH, clean_name
 from app.modules.users.models import INSTAGRAM_REGEX, UserTheme
 
@@ -18,25 +18,31 @@ class PlaceRef(BaseSchema):
     name: str
 
 
-class Totals(BaseSchema):
-    notches: int
+class Totals(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"notches": "total_notchs"}
+
+    total_notchs: int
     places: int
     points: int
 
 
-class AgeOut(BaseSchema):
+class AgeOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"adult_confirmed_at": "confirmed_18_plus_at"}
+
     # Empty until the customer adds it in their profile.
     birth_date: date | None
     # Worked out from birth_date: "18-24", "25-34", "35-44" or "45+".
     age_range: str | None
     # When they confirmed they are 18 or over (on WhatsApp, with the privacy notice).
-    adult_confirmed_at: datetime | None
+    confirmed_18_plus_at: datetime | None
     # The exact words to show next to the date-of-birth field; stored when they save it.
     consent_text: str
     consent_version: str
 
 
-class MeOut(BaseSchema):
+class MeOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"founding_member_no": "founding_member_number"}
+
     name: str | None
     handle: str
     # Their own number, in full: only ever in their own profile.
@@ -47,7 +53,7 @@ class MeOut(BaseSchema):
     area: PlaceRef | None
     is_public: bool
     theme: UserTheme
-    founding_member_no: int | None
+    founding_member_number: int | None
     instagram_handle: str | None
     show_instagram_to_venues: bool
     member_since: datetime
@@ -87,16 +93,23 @@ class MeUpdate(BaseSchema):
         return handle
 
 
-class NotchOut(BaseSchema):
-    notch_no: int
+class NotchOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {
+        "notch_no": "notch_number",
+        "niche": "category",
+        "visit_no_at_venue": "visit_number_here",
+    }
+
+    notch_number: int
     venue_name: str
     venue_area: str | None
-    niche: str
+    # The kind of place: "cafe", "turf_gym"...
+    category: str
     colour: str
     visit_date: date
     visited_at: datetime
     # This customer's 1st, 2nd... visit at the venue.
-    visit_no_at_venue: int
+    visit_number_here: int
     points: int
 
 
@@ -110,45 +123,59 @@ class VisitedPlaceOut(BaseSchema):
     last_visit: date
 
 
-class CategoryPlacesOut(BaseSchema):
-    """One kind of place (niche): cafés, restaurants, turfs..."""
+class CategoryPlacesOut(RenamedFieldsSchema):
+    """One kind of place: cafés, restaurants, turfs..."""
 
-    niche: str
-    label: str
+    OLD_NAMES: ClassVar = {"niche": "category", "label": "category_name"}
+
+    category: str  # "cafe"
+    category_name: str  # "café"
     colour: str
     places: int
     visits: int
     venues: list[VisitedPlaceOut]
 
 
-class AreaNotchsOut(BaseSchema):
+class AreaNotchsOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"notchs": "total_notchs"}
+
     # None for places with no area set.
     area: PlaceRef | None
-    notchs: int
+    total_notchs: int
     places: int
 
 
-class CityNotchsOut(BaseSchema):
+class CityNotchsOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"notchs": "total_notchs"}
+
     city: PlaceRef
-    notchs: int
+    total_notchs: int
     places: int
     areas: list[AreaNotchsOut]
 
 
-class RewardOut(BaseSchema):
+class RewardOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {
+        "needed": "new_cafes_needed",
+        "eligible": "qualifies_for_reward",
+        "value_rupees": "reward_amount_rupees",
+    }
+
     month: str
     new_cafes: int
-    needed: int
-    eligible: bool
-    value_rupees: int
+    new_cafes_needed: int
+    qualifies_for_reward: bool
+    reward_amount_rupees: int
 
 
-class HomePlaceOut(BaseSchema):
+class HomePlaceOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"niche": "category"}
+
     venue_code: str
     name: str
     area: str | None
     # The kind of place ("cafe", "turf_gym"...) and its colour, as in `NotchOut`.
-    niche: str
+    category: str
     colour: str
 
 

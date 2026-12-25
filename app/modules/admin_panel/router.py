@@ -3,9 +3,10 @@ Notchs needs any admin; status changes need the `admin` role."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query
+from fastapi import APIRouter, Depends, Path, Query, Request
 
 from app.clients.email import EmailClient, get_email_client
+from app.clients.google_maps import GoogleMapsClient, get_google_maps_client
 from app.common.dependencies import DBSession, Pagination, RedisClient
 from app.common.schemas import CustomResponse, PaginatedResponse
 from app.modules.admin_panel.schemas import (
@@ -16,6 +17,8 @@ from app.modules.admin_panel.schemas import (
     CustomerStatusIn,
     OverviewOut,
     RevokeIn,
+    VenueLocationIn,
+    VenueLocationOut,
     VenueStatusIn,
 )
 from app.modules.admin_panel.service import AdminPanelService
@@ -25,6 +28,8 @@ from app.modules.admin_panel.system import (
     send_test_email,
     system_status,
 )
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import actor
 from app.modules.auth.dependencies import CurrentAdmin, CurrentFullAdmin
 from app.modules.scans.models import VisitStatus
 from app.modules.users.models import UserStatus
@@ -69,10 +74,33 @@ async def venues(
     summary="Pause, resume or close a venue",
 )
 async def set_venue_status(
-    venue_code: VenueCode, body: VenueStatusIn, admin: CurrentFullAdmin, panel: PanelDep
+    venue_code: VenueCode,
+    body: VenueStatusIn,
+    request: Request,
+    admin: CurrentFullAdmin,
+    panel: PanelDep,
 ) -> CustomResponse[None]:
-    await panel.set_venue_status(admin, venue_code, body.status, reason=body.reason)
+    who = actor(request, ActorType.ADMIN, admin.id)
+    await panel.set_venue_status(who, venue_code, body.status, reason=body.reason)
     return CustomResponse(message="Saved.")
+
+
+@router.patch(
+    "/venues/{venue_code}/location",
+    response_model=CustomResponse[VenueLocationOut],
+    summary="Set where a venue is, from its Google Maps link or coordinates, and its area",
+)
+async def set_venue_location(
+    venue_code: VenueCode,
+    body: VenueLocationIn,
+    request: Request,
+    admin: CurrentFullAdmin,
+    panel: PanelDep,
+    maps: Annotated[GoogleMapsClient, Depends(get_google_maps_client)],
+) -> CustomResponse[VenueLocationOut]:
+    who = actor(request, ActorType.ADMIN, admin.id)
+    data = await panel.set_venue_location(who, venue_code, body, maps)
+    return CustomResponse(message="Saved.", data=data)
 
 
 @router.get(
@@ -101,12 +129,14 @@ async def revoke(
     venue_code: VenueCode,
     notch_no: Annotated[int, Path(ge=1)],
     body: RevokeIn,
+    request: Request,
     admin: CurrentAdmin,
     panel: PanelDep,
 ) -> CustomResponse[AdminNotchRow]:
+    who = actor(request, ActorType.ADMIN, admin.id)
     return CustomResponse(
         message="Notch removed.",
-        data=await panel.revoke(admin, venue_code, notch_no, body.reason),
+        data=await panel.revoke(who, venue_code, notch_no, body.reason),
     )
 
 
@@ -133,10 +163,12 @@ async def customers(
 async def set_customer_status(
     handle: Annotated[str, Path(pattern=r"^[a-z0-9._]{3,30}$")],
     body: CustomerStatusIn,
+    request: Request,
     admin: CurrentFullAdmin,
     panel: PanelDep,
 ) -> CustomResponse[None]:
-    await panel.set_customer_status(admin, handle, body.status, reason=body.reason)
+    who = actor(request, ActorType.ADMIN, admin.id)
+    await panel.set_customer_status(who, handle, body.status, reason=body.reason)
     return CustomResponse(message="Saved.")
 
 
@@ -148,10 +180,12 @@ async def set_customer_status(
 async def delete_customer_account(
     handle: Annotated[str, Path(pattern=r"^[a-z0-9._]{3,30}$")],
     body: CustomerDeleteIn,
+    request: Request,
     admin: CurrentFullAdmin,
     panel: PanelDep,
 ) -> CustomResponse[None]:
-    await panel.delete_customer(admin, handle, body.confirm)
+    who = actor(request, ActorType.ADMIN, admin.id)
+    await panel.delete_customer(who, handle, body.confirm)
     return CustomResponse(message="Deleted. Their visits stay, anonymous.")
 
 

@@ -41,13 +41,13 @@ async def star_points(db, user: User) -> int:
 
 
 async def add_inviter(api: AsyncClient, cookies, code: str):
-    return await api.post("/me/referral/inviter", json={"code": code}, cookies=cookies)
+    return await api.post("/me/referral/inviter", json={"invite_code": code}, cookies=cookies)
 
 
 async def test_needs_a_login(api: AsyncClient) -> None:
     api.cookies.clear()
     assert (await api.get("/me/referral")).status_code == 401
-    assert (await api.post("/me/referral/inviter", json={"code": "abc"})).status_code == 401
+    assert (await api.post("/me/referral/inviter", json={"invite_code": "abc"})).status_code == 401
 
 
 async def test_card_shows_my_link(api: AsyncClient, db, redis) -> None:
@@ -56,9 +56,9 @@ async def test_card_shows_my_link(api: AsyncClient, db, redis) -> None:
 
     data = (await api.get("/me/referral", cookies=cookies)).json()["data"]
 
-    assert data["code"] == user.handle
-    assert data["link"].endswith(f"/?ref={user.handle}")
-    assert (data["star_points"], data["invited"], data["can_add_inviter"]) == (0, 0, True)
+    assert data["invite_code"] == user.handle
+    assert data["invite_link"].endswith(f"/?ref={user.handle}")
+    assert (data["star_points"], data["friends_invited"], data["can_add_inviter"]) == (0, 0, True)
     assert user.phone_e164 not in str(data)
 
 
@@ -84,7 +84,7 @@ async def test_inviter_is_rewarded_on_the_first_real_notch(
     await receive(db, bot_under_test, newcomer.phone_e164, scan_text(other, code_now(other_secret)))
     assert await star_points(db, inviter) == REFERRAL_STAR_POINTS
     card = (await api.get("/me/referral", cookies=await logged_in(api, db, redis, inviter))).json()
-    assert (card["data"]["invited"], card["data"]["rewarded"]) == (1, 1)
+    assert (card["data"]["friends_invited"], card["data"]["friends_notched"]) == (1, 1)
 
 
 async def test_already_notched_rewards_straight_away(api: AsyncClient, db, redis) -> None:

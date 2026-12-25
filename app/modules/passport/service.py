@@ -13,6 +13,7 @@ from app.common.schemas import PaginatedResponse
 from app.common.time import ist_date
 from app.core import rate_limit
 from app.core.logging import get_logger
+from app.modules.audit.service import Actor, record
 from app.modules.consents.models import Consent, ConsentChannel, ConsentPurpose
 from app.modules.consents.service import record_user_consent
 from app.modules.leaderboards.service import LeaderboardService, Period
@@ -56,13 +57,24 @@ logger = get_logger(__name__)
 MAX_PHOTOS_PER_HOUR = 10
 OLDEST_BIRTH_DATE = date(1900, 1, 1)
 
+# What `PATCH /me` can change, and the names the audit log gives them.
+PROFILE_FIELDS = (
+    "name",
+    "area_id",
+    "theme",
+    "instagram_handle",
+    "show_instagram_to_venues",
+    "birth_date",
+)
+AUDIT_NAMES = {"area_id": "area", "instagram_handle": "instagram"}
+
 
 def _home_place(row: Row[Any]) -> dict[str, Any]:
     return {
         "venue_code": row.venue_code,
         "name": row.name,
         "area": row.area,
-        "niche": row.category,
+        "category": row.category,
         "colour": niche_of(row.category).colour,
     }
 
@@ -93,7 +105,7 @@ class PassportService:
         today = ist_date(now or datetime.now(UTC))
         city = await self.session.get(City, user.city_id) if user.city_id else None
         area = await self.session.get(Area, user.area_id) if user.area_id else None
-        notches, places, points = await self.repository.totals(user.id)
+        total_notchs, places, points = await self.repository.totals(user.id)
         return MeOut(
             name=user.name,
             handle=user.handle,
@@ -103,22 +115,25 @@ class PassportService:
             area=PlaceRef(id=area.id, name=area.name) if area else None,
             is_public=user.is_public,
             theme=user.theme,
-            founding_member_no=user.founding_member_no,
+            founding_member_number=user.founding_member_no,
             instagram_handle=user.instagram_handle,
             show_instagram_to_venues=user.show_instagram_to_venues,
             member_since=user.created_at,
             age=AgeOut(
                 birth_date=user.birth_date,
                 age_range=age_range(user.birth_date, today),
-                adult_confirmed_at=user.age_confirmed_at,
+                confirmed_18_plus_at=user.age_confirmed_at,
                 consent_text=BIRTHDAY_CONSENT_TEXT,
                 consent_version=BIRTHDAY_CONSENT_VERSION,
             ),
-            totals=Totals(notches=notches, places=places, points=points),
+            totals=Totals(total_notchs=total_notchs, places=places, points=points),
         )
 
-    async def update_me(self, user: User, body: MeUpdate) -> MeOut:
+    async def update_me(self, user: User, body: MeUpdate, *, who: Actor) -> MeOut:
+        """Saves the fields sent. The audit entry names the changed fields only: a customer's
+        name, Instagram, area and date of birth are personal, so their values stay out."""
         changes = body.model_dump(exclude_unset=True)
+        old = {field: getattr(user, field) for field in PROFILE_FIELDS}
         if "area_id" in changes:
             area_id = changes.pop("area_id")
             if area_id is None:
@@ -140,6 +155,14 @@ class PassportService:
         if "birth_date" in changes:
             await self._set_birth_date(user, changes["birth_date"])
         await self.session.flush()
+        changed = [field for field in PROFILE_FIELDS if getattr(user, field) != old[field]]
+        if changed:
+            after: dict[str, Any] = {"changed": [AUDIT_NAMES.get(f, f) for f in changed]}
+            if "show_instagram_to_venues" in changed:  # a privacy choice: its value is kept
+                after["show_instagram_to_venues"] = user.show_instagram_to_venues
+            await record(
+                self.session, who, "customer.profile_updated", "users", str(user.id), after=after
+            )
         return await self.me(user)
 
     async def _set_birth_date(self, user: User, birth_date: date | None) -> None:
@@ -182,8 +205,8 @@ class PassportService:
             if group is None:
                 niche = niche_of(row.niche)
                 group = groups[row.niche] = CategoryPlacesOut(
-                    niche=row.niche,
-                    label=niche.label,
+                    category=row.niche,
+                    category_name=niche.label,
                     colour=niche.colour,
                     places=0,
                     visits=0,
@@ -202,7 +225,7 @@ class PassportService:
                     last_visit=row.last_visit,
                 )
             )
-        return sorted(groups.values(), key=lambda g: (-g.visits, -g.places, g.label))
+        return sorted(groups.values(), key=lambda g: (-g.visits, -g.places, g.category_name))
 
     async def notchs_by_location(self, user: User) -> list[CityNotchsOut]:
         """Notchs per city and area, the busiest first."""
@@ -212,27 +235,27 @@ class PassportService:
             if city is None:
                 city = cities[row.city_id] = CityNotchsOut(
                     city=PlaceRef(id=row.city_id, name=row.city_name),
-                    notchs=0,
+                    total_notchs=0,
                     places=0,
                     areas=[],
                 )
-            city.notchs += row.notchs
+            city.total_notchs += row.total_notchs
             city.areas.append(
                 AreaNotchsOut(
                     area=PlaceRef(id=row.area_id, name=row.area_name) if row.area_id else None,
-                    notchs=row.notchs,
+                    total_notchs=row.total_notchs,
                     places=row.places,
                 )
             )
         places = await self.repository.places_per_city(user.id)
         for city_id, city in cities.items():
             city.places = places.get(city_id, 0)
-            city.areas.sort(key=lambda a: (-a.notchs, a.area is None, a.area and a.area.name))
-        return sorted(cities.values(), key=lambda c: (-c.notchs, c.city.name))
+            city.areas.sort(key=lambda a: (-a.total_notchs, a.area is None, a.area and a.area.name))
+        return sorted(cities.values(), key=lambda c: (-c.total_notchs, c.city.name))
 
     # --- profile picture --------------------------------------------------------------------
 
-    async def set_photo(self, user: User, data: bytes) -> MeOut:
+    async def set_photo(self, user: User, data: bytes, *, who: Actor) -> MeOut:
         storage = self._configured_storage()
         assert self.redis is not None
         if not await rate_limit.hit(
@@ -251,18 +274,32 @@ class PassportService:
         old = user.photo_s3_key
         user.photo_s3_key = key
         await self.session.flush()
+        await self._photo_changed(who, user, "set")
         if old:
             await self._delete_quietly(old)
         logger.info("Customer %s changed their photo", user.id)
         return await self.me(user)
 
-    async def remove_photo(self, user: User) -> MeOut:
+    async def remove_photo(self, user: User, *, who: Actor) -> MeOut:
         old = user.photo_s3_key
         user.photo_s3_key = None
         await self.session.flush()
+        if old:
+            await self._photo_changed(who, user, "removed")
         if old and self.storage is not None and self.storage.configured:
             await self._delete_quietly(old)
         return await self.me(user)
+
+    async def _photo_changed(self, who: Actor, user: User, photo: str) -> None:
+        """Only that it changed: the picture and its storage key stay out of the log."""
+        await record(
+            self.session,
+            who,
+            "customer.photo_changed",
+            "users",
+            str(user.id),
+            after={"photo": photo},
+        )
 
     def _configured_storage(self) -> PhotoStorage:
         if self.storage is None or not self.storage.configured:
@@ -293,14 +330,14 @@ class PassportService:
             niche = niche_of(row.category)
             items.append(
                 NotchOut(
-                    notch_no=row.notch_no,
+                    notch_number=row.notch_no,
                     venue_name=row.venue_name,
                     venue_area=row.venue_area,
-                    niche=row.category,
+                    category=row.category,
                     colour=niche.colour,
                     visit_date=row.visit_date,
                     visited_at=row.visited_at,
-                    visit_no_at_venue=row.visit_no_at_venue,
+                    visit_number_here=row.visit_no_at_venue,
                     points=row.points,
                 )
             )
@@ -315,9 +352,9 @@ class PassportService:
         return RewardOut(
             month=start.strftime("%Y-%m"),
             new_cafes=new_cafes,
-            needed=rewards.NEW_CAFES_NEEDED,
-            eligible=new_cafes >= rewards.NEW_CAFES_NEEDED,
-            value_rupees=rewards.REWARD_VALUE_RUPEES,
+            new_cafes_needed=rewards.NEW_CAFES_NEEDED,
+            qualifies_for_reward=new_cafes >= rewards.NEW_CAFES_NEEDED,
+            reward_amount_rupees=rewards.REWARD_VALUE_RUPEES,
         )
 
     async def home(self, user: User, now: datetime | None = None) -> HomeOut:

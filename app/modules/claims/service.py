@@ -31,7 +31,8 @@ from app.common.dependencies import PaginationParams
 from app.common.time import IST, ist_date
 from app.core.config import settings
 from app.core.logging import get_logger
-from app.modules.admin_users.models import AdminUser
+from app.modules.audit.models import ActorType
+from app.modules.audit.service import Actor, record
 from app.modules.claims.exceptions import (
     ClaimAlreadyNotchedException,
     ClaimCannotApproveException,
@@ -141,13 +142,13 @@ class ClaimService:
                 venue_code=venue.venue_code,
                 name=venue.name,
                 area=area,
-                niche=niche_of(venue.category).label,
+                category_name=niche_of(venue.category).label,
             )
             for venue, area in await self.repository.live_venues(query)
         ]
 
     async def start(
-        self, user: User, venue_code: str, now: datetime | None = None
+        self, user: User, venue_code: str, *, who: Actor, now: datetime | None = None
     ) -> ClaimStartOut:
         now = now or datetime.now(UTC)
         today = ist_date(now)
@@ -179,6 +180,14 @@ class ClaimService:
                 self.session.add(claim)
         except IntegrityError:  # unreachable while the customer row is locked; kept as a guard
             raise ClaimExistsException() from None
+        await record(
+            self.session,
+            who,
+            "claim.started",
+            "visit_claims",
+            claim.claim_code,
+            after={"venue": venue.venue_code},
+        )
         logger.info("Claim %s started at venue %s", claim.claim_code, venue.venue_code)
         return self._started(claim, venue, today)
 
@@ -207,7 +216,7 @@ class ClaimService:
                     venue_name=venue_name,
                     visit_date=claim.visit_date,
                     status=status,
-                    notch_no=notch_no,
+                    notch_number=notch_no,
                     reject_reason=claim.reject_reason,
                     created_at=claim.created_at,
                 )
@@ -246,6 +255,16 @@ class ClaimService:
         claim.photo_received_at = received
         claim.status = ClaimStatus.IN_REVIEW
         await self.session.flush()
+        # Sent on WhatsApp, so by the customer. The photo itself is never in the log.
+        await record(
+            self.session,
+            Actor(ActorType.USER, user.id),
+            "claim.photo_attached",
+            "visit_claims",
+            claim.claim_code,
+            before={"status": ClaimStatus.AWAITING_PHOTO},
+            after={"status": ClaimStatus.IN_REVIEW},
+        )
         venue = await self.session.get(Venue, claim.venue_id)
         logger.info("Claim %s: photo received", claim.claim_code)
         return BotResult(PhotoOutcome.ATTACHED, venue.name if venue else None)
@@ -264,7 +283,8 @@ class ClaimService:
             raise ClaimNotFoundException()
         return (await self._admin_out([row]))[0]
 
-    async def photo(self, claim_code: str, now: datetime | None = None) -> Media:
+    async def photo(self, claim_code: str, who: Actor, now: datetime | None = None) -> Media:
+        """The bill photo. A customer's bill is personal: every view that shows it is audited."""
         now = now or datetime.now(UTC)
         row = await self.repository.admin_row(claim_code)
         if row is None:
@@ -275,7 +295,7 @@ class ClaimService:
         if now - claim.photo_received_at > PHOTO_KEPT_FOR:
             raise ClaimPhotoUnavailableException()
         try:
-            return await self.fetch_media(claim.photo_media_id)
+            media = await self.fetch_media(claim.photo_media_id)
         except WhatsAppMediaError as exc:
             logger.warning("Claim %s: photo fetch failed (%s)", claim.claim_code, exc.code)
             if exc.code == "gone":
@@ -285,9 +305,11 @@ class ClaimService:
                     "Photos can't be fetched while WhatsApp is in dry-run mode."
                 ) from None
             raise ClaimPhotoFetchFailedException() from None
+        await record(self.session, who, "claim.photo_viewed", "visit_claims", claim.claim_code)
+        return media
 
     async def approve(
-        self, claim_code: str, admin: AdminUser, client: WhatsAppClient, now: datetime | None = None
+        self, claim_code: str, who: Actor, client: WhatsAppClient, now: datetime | None = None
     ) -> ClaimDecisionOut:
         now = now or datetime.now(UTC)
         claim = await self._lock_in_review(claim_code)
@@ -329,10 +351,23 @@ class ClaimService:
         )
         claim.status = ClaimStatus.APPROVED
         claim.visit_id = visit.id
-        claim.reviewed_by_admin_id = admin.id
+        claim.reviewed_by_admin_id = who.id
         claim.reviewed_at = now
+        await record(
+            self.session,
+            who,
+            "claim.approved",
+            "visit_claims",
+            claim.claim_code,
+            before={"status": ClaimStatus.IN_REVIEW},
+            after={
+                "status": claim.status,
+                "notch": f"{venue.venue_code}/{visit.notch_no}",
+                "points": points,
+            },
+        )
         await self.session.commit()
-        logger.info("Claim %s approved by admin %s", claim.claim_code, admin.admin_user_code)
+        logger.info("Claim %s approved by admin %s", claim.claim_code, who.id)
 
         try:
             await LeaderboardService(self.redis).sync_user(self.session, user.id)
@@ -350,7 +385,7 @@ class ClaimService:
     async def reject(
         self,
         claim_code: str,
-        admin: AdminUser,
+        who: Actor,
         reason: str,
         client: WhatsAppClient,
         now: datetime | None = None,
@@ -362,10 +397,19 @@ class ClaimService:
         claim.status = ClaimStatus.REJECTED
         claim.reject_code = code
         claim.reject_reason = reason
-        claim.reviewed_by_admin_id = admin.id
+        claim.reviewed_by_admin_id = who.id
         claim.reviewed_at = now
+        await record(
+            self.session,
+            who,
+            "claim.rejected",
+            "visit_claims",
+            claim.claim_code,
+            before={"status": ClaimStatus.IN_REVIEW},
+            after={"status": claim.status, "reject_code": code, "reject_reason": reason},
+        )
         await self.session.commit()
-        logger.info("Claim %s rejected by admin %s", claim.claim_code, admin.admin_user_code)
+        logger.info("Claim %s rejected by admin %s", claim.claim_code, who.id)
 
         user = await self.session.get(User, claim.user_id)
         venue = await self.session.get(Venue, claim.venue_id)
@@ -407,7 +451,7 @@ class ClaimService:
                 status=claim.status,
                 venue_name=venue.name,
                 venue_code=venue.venue_code,
-                niche=niche_of(venue.category).label,
+                category_name=niche_of(venue.category).label,
                 customer_handle=handle,
                 visit_date=claim.visit_date,
                 created_at=claim.created_at,
@@ -419,7 +463,7 @@ class ClaimService:
                 reviewed_by=reviewer,
                 reviewed_at=claim.reviewed_at,
                 reject_reason=claim.reject_reason,
-                notch_no=notch_no,
+                notch_number=notch_no,
             )
             for claim, venue, handle, reviewer, notch_no in rows
         ]

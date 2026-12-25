@@ -2,10 +2,8 @@
 
 from typing import Literal
 
+from app.common.geo import LngLat
 from app.common.schemas import BaseSchema
-
-# GeoJSON order: [longitude, latitude].
-LngLat = tuple[float, float]
 
 
 class MapPoint(BaseSchema):

@@ -6,6 +6,8 @@
 
 Nobody can remove their own admin access, and there is always at least one active admin, so the
 panel can't be locked. `python -m app.cli create-admin` stays for the very first admin.
+
+Every change is in the audit log (`who`), naming the admin by id: never their name or email.
 """
 
 from datetime import UTC, datetime
@@ -25,6 +27,7 @@ from app.modules.admin_users.exceptions import (
 from app.modules.admin_users.models import AdminRole, AdminRoleDefinition, AdminUser
 from app.modules.admin_users.roles import built_in_role
 from app.modules.admin_users.schemas import AdminUserIn, AdminUserOut, AdminUserUpdate
+from app.modules.audit.service import Actor, record
 from app.modules.auth.admin_auth import AdminAuthService
 from app.modules.auth.enums import AccountStatus, RevokeReason, SubjectType
 from app.modules.auth.sessions import SessionService, Subject
@@ -57,7 +60,7 @@ class AdminUserService:
         return [admin_out(admin) for admin in admins]
 
     async def invite(
-        self, actor: AdminUser, body: AdminUserIn
+        self, actor: AdminUser, body: AdminUserIn, *, who: Actor
     ) -> tuple[AdminUserOut, EmailMessage]:
         if await self.session.scalar(select(AdminUser.id).where(AdminUser.email == body.email)):
             raise AdminEmailTakenException()
@@ -70,13 +73,24 @@ class AdminUserService:
         self.session.add(admin)
         await self.session.flush()
         message = await self.auth.invite_email(admin)
+        await record(
+            self.session,
+            who,
+            "admin.invited",
+            "admin_users",
+            str(admin.id),
+            after={"role": body.role, "status": admin.status},
+        )
         logger.info(
             "Admin %s invited %s as %s", actor.admin_user_code, admin.admin_user_code, body.role
         )
         return admin_out(admin), message
 
-    async def update(self, actor: AdminUser, code: str, body: AdminUserUpdate) -> AdminUserOut:
+    async def update(
+        self, actor: AdminUser, code: str, body: AdminUserUpdate, *, who: Actor
+    ) -> AdminUserOut:
         admin = await self._lock(code)
+        before = {"role": admin.access, "is_active": admin.status != AccountStatus.DISABLED}
         role = body.role or admin.access
         was_on = admin.status != AccountStatus.DISABLED
         on = was_on if body.is_active is None else body.is_active
@@ -109,6 +123,18 @@ class AdminUserService:
             await SessionService(self.session).end_all(
                 Subject(SubjectType.ADMIN, admin.id), RevokeReason.ACCOUNT_DISABLED
             )
+        after = {"role": role, "is_active": on}
+        changed = [key for key in after if after[key] != before[key]]
+        if changed:
+            await record(
+                self.session,
+                who,
+                "admin.updated",
+                "admin_users",
+                str(admin.id),
+                before={key: before[key] for key in changed},
+                after={key: after[key] for key in changed},
+            )
         logger.info(
             "Admin %s set %s to %s, active=%s",
             actor.admin_user_code,
@@ -118,10 +144,11 @@ class AdminUserService:
         )
         return admin_out(admin)
 
-    async def new_link(self, actor: AdminUser, code: str) -> EmailMessage:
+    async def new_link(self, actor: AdminUser, code: str, *, who: Actor) -> EmailMessage:
         admin = await self._lock(code)
         if admin.status == AccountStatus.DISABLED:
             raise AdminInactiveException()
+        await record(self.session, who, "admin.link_sent", "admin_users", str(admin.id))
         logger.info("Admin %s sent %s a new link", actor.admin_user_code, admin.admin_user_code)
         return await self.auth.invite_email(admin)
 

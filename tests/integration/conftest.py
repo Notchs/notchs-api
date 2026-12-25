@@ -18,8 +18,10 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from app.clients.email import EmailMessage, get_email_client
+from app.clients.google_maps import get_google_maps_client
 from app.clients.storage import StorageError, get_photo_storage
 from app.clients.turnstile import get_turnstile_client
+from app.common.google_maps import Pin
 from app.core.config import settings
 from app.core.redis import get_redis
 from app.db.session import build_connect_args, get_db_session
@@ -143,6 +145,23 @@ class FakeTurnstile:
         return self.passes
 
 
+class FakeMaps:
+    """Stands in for GoogleMapsClient: `pin` is what every link holds, `asked` the links read."""
+
+    def __init__(self) -> None:
+        self.pin: Pin | None = None
+        self.asked: list[str] = []
+
+    async def find_pin(self, url: str) -> Pin | None:
+        self.asked.append(url)
+        return self.pin
+
+
+@pytest.fixture
+def maps() -> FakeMaps:
+    return FakeMaps()
+
+
 @pytest.fixture
 async def redis() -> AsyncIterator[FakeAsyncRedis]:
     client = FakeAsyncRedis(decode_responses=True)
@@ -207,6 +226,7 @@ async def api(
     turnstile: FakeTurnstile,
     processor: InboundProcessor,
     storage: FakeStorage,
+    maps: FakeMaps,
 ) -> AsyncIterator[AsyncClient]:
     """HTTP client whose requests use the test session (committing like the real dependency),
     an in-memory Redis, a recording email client, a switchable CAPTCHA and a recording bot."""
@@ -227,6 +247,7 @@ async def api(
         get_turnstile_client: lambda: turnstile,
         get_inbound_processor: lambda: processor,
         get_photo_storage: lambda: storage,
+        get_google_maps_client: lambda: maps,
     }
     app.dependency_overrides.update(overrides)
     async with AsyncClient(

@@ -5,13 +5,13 @@ It exists because a half-configured deploy fails silently: with EMAIL_DRY_RUN on
 link is only written to the log, and with WHATSAPP_DRY_RUN on the bot's replies are too.
 """
 
-from typing import Literal
+from typing import ClassVar, Literal
 
 from redis.asyncio import Redis
 
 from app.clients.email import EmailClient, EmailMessage, EmailSendError
 from app.common.exceptions import AppException, TooManyRequestsException
-from app.common.schemas import BaseSchema
+from app.common.schemas import BaseSchema, RenamedFieldsSchema
 from app.core import rate_limit
 from app.core.config import settings
 from app.core.logging import get_logger
@@ -24,10 +24,12 @@ WINDOW_SECONDS = 15 * 60
 
 EmailMode = Literal["sending", "dry_run", "local_smtp", "not_configured"]
 WhatsAppMode = Literal["sending", "dry_run", "not_configured"]
-BotCheckMode = Literal["on", "off", "not_configured"]
+CaptchaMode = Literal["on", "off", "not_configured"]
 
 
-class SystemStatusOut(BaseSchema):
+class SystemStatusOut(RenamedFieldsSchema):
+    OLD_NAMES: ClassVar = {"bot_check": "captcha_status"}
+
     environment: str
     version: str
     # "dry_run": emails are written to the server log, not sent.
@@ -38,7 +40,7 @@ class SystemStatusOut(BaseSchema):
     # False until Meta can call the webhook (app secret and verify token are set).
     whatsapp_webhook_ready: bool
     whatsapp_number_set: bool
-    bot_check: BotCheckMode
+    captcha_status: CaptchaMode
     # True when the website and the API share PROXY_SECRET, so a visitor's address (for rate
     # limits) can't be made up.
     proxy_secret_set: bool
@@ -77,9 +79,9 @@ def system_status() -> SystemStatusOut:
     if not settings.WHATSAPP_DRY_RUN:
         configured = settings.WHATSAPP_ACCESS_TOKEN and settings.WHATSAPP_PHONE_NUMBER_ID
         whatsapp = "sending" if configured else "not_configured"
-    bot_check: BotCheckMode = "off"
+    captcha_status: CaptchaMode = "off"
     if not settings.TURNSTILE_DISABLED:
-        bot_check = "on" if settings.TURNSTILE_SECRET is not None else "not_configured"
+        captcha_status = "on" if settings.TURNSTILE_SECRET is not None else "not_configured"
     return SystemStatusOut(
         environment=settings.ENVIRONMENT,
         version=settings.APP_VERSION,
@@ -90,7 +92,7 @@ def system_status() -> SystemStatusOut:
             settings.WHATSAPP_APP_SECRET and settings.WHATSAPP_VERIFY_TOKEN
         ),
         whatsapp_number_set=bool(settings.WHATSAPP_PUBLIC_NUMBER),
-        bot_check=bot_check,
+        captcha_status=captcha_status,
         proxy_secret_set=settings.PROXY_SECRET is not None,
         customer_app_url=settings.CUSTOMER_APP_URL,
         venue_app_url=settings.VENUE_APP_URL,

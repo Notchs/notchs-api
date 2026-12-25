@@ -27,13 +27,15 @@ notchs-api/
 │   ├── common/                 # Shared, reusable building blocks (DRY)
 │   │   ├── exceptions.py       # AppException + BadRequest/NotFound/Conflict/... to raise and subclass
 │   │   ├── crypto.py           # Reversible encryption (Fernet), e.g. TOTP secrets
+│   │   ├── geo.py              # Coordinates in GeoJSON order ([longitude, latitude])
+│   │   ├── google_maps.py      # Google Maps links: which we accept, and the pin inside one
 │   │   ├── http.py             # Request helpers: client IP, user agent
 │   │   ├── phone.py            # Phone numbers to E.164 (+919876543210)
 │   │   ├── schemas.py          # BaseSchema, TimestampSchema, EntitySchema, CustomResponse, PaginatedResponse, ErrorResponse
 │   │   ├── dependencies.py     # DBSession, RedisClient, Pagination
 │   │   ├── repository.py       # Generic async CRUD repository
 │   │   └── service.py          # Generic CRUD service (get/list/create/update/delete)
-│   ├── clients/                # External services: email (Resend), CAPTCHA (Turnstile), WhatsApp (Meta)
+│   ├── clients/                # External services: email (Resend), CAPTCHA (Turnstile), WhatsApp (Meta), Google Maps short links
 │   ├── middleware/
 │   │   └── request_context.py  # X-Request-ID + request timing logs
 │   └── modules/                # One package per feature
@@ -41,7 +43,7 @@ notchs-api/
 │       ├── auth/               # Sessions, venue + admin login, passwords, email codes
 │       ├── dropdowns/          # GET /dropdowns/{name}: option lists for every form
 │       ├── health/
-│       ├── locations/          # Cities and areas (models only)
+│       ├── locations/          # Cities and areas, and the public list of live cities
 │       ├── leaderboards/       # City ranks in Redis, rebuilt from the points ledger
 │       ├── tags/               # Tags (admins only), venue tags and items, "What did you try?"
 │       ├── users/              # Customers (model only)
@@ -128,10 +130,11 @@ After changing `requirements*.txt`, rebuild: `docker compose up --build`.
 
 ## Database
 
-The team shares one [Neon](https://neon.tech) Postgres database. Put its two URLs (pooled and
-direct, from the password manager) in `.env`; `docker compose up` and a local run both use them.
-On startup Compose runs `alembic upgrade head` only when `DB_SCHEMA` is a `dev_<name>` schema;
-nobody migrates `public` by hand. For an offline Postgres, use `docker compose --profile local-db up`
+The team shares one [Neon](https://neon.tech) Postgres database, Neon branch `development`, and
+everyone works in its `public` schema (team decision, 17 Dec 2026). Put its two URLs (pooled and
+direct, from the password manager) in `.env` with `DB_SCHEMA=public`; `docker compose up` and a
+local run both use them. Compose never migrates `public` on startup; only CI does. For an
+offline Postgres, use `docker compose --profile local-db up`
 (see the comment in `docker-compose.yml`).
 
 | Setting | Purpose |
@@ -139,7 +142,7 @@ nobody migrates `public` by hand. For an offline Postgres, use `docker compose -
 | `DATABASE_URL` | Neon **pooled** URL (`-pooler` host), used by the app. Paste it as Neon shows it. |
 | `MIGRATION_DATABASE_URL` | Neon **direct** URL (no `-pooler`), used by Alembic. Empty = reuse `DATABASE_URL`. |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `DB_SSL` | Local Postgres only; ignored while `DATABASE_URL` is set. |
-| `DB_SCHEMA` | `public` is the main schema and only CI migrates it. Use `dev_<yourname>` for your own work. |
+| `DB_SCHEMA` | `public`, for everyone. Only CI migrates it. |
 | `DB_USE_POOLER` | `true` for Neon's pooled URL (PgBouncer, transaction mode). |
 
 Check your settings without starting the API (the API also checks on startup and refuses
@@ -149,17 +152,23 @@ to start if it can't connect):
 python -m app.db.check
 ```
 
-Try a migration in your own schema (Alembic creates it if needed):
+Try a new migration on the offline Postgres, never on the shared database:
 
 ```bash
-DB_SCHEMA=dev_yourname alembic upgrade head
+docker compose --profile local-db up   # with the local DB_* settings in .env (see docker-compose.yml)
+alembic upgrade head
 ```
+
+CI also runs every migration up, down and up again on a throwaway database before anything can
+merge.
 
 Rules for the shared DB:
 
-- Only CI migrates `public`, after a merge to `development`. Never run `alembic upgrade` or
-  `alembic downgrade` against it by hand. To undo a change, write a new forward migration.
-- Work in your own `dev_<name>` schema and never touch anyone else's.
+- Everyone uses `public`. Only CI changes its structure, after a merge to `development`. Never
+  run `alembic upgrade` or `alembic downgrade` against it by hand, and never change tables or
+  columns from a SQL editor. To undo a change, write a new forward migration.
+- The data in `public` is shared: everything you create while testing shows up for the whole
+  team and behind the website. Use clearly-test names (e.g. "Test Cafe") and delete what you made.
 - Add columns as nullable or with a default first, so teammates' running code keeps working.
 - A record's state is a `status` column (text + CHECK, e.g. `active` / `disabled`), never an
   `is_active` flag. Settings people choose (`is_public`, `visible_on_discover`) stay booleans,
@@ -186,6 +195,8 @@ Rules for the shared DB:
 | `venue_applications` | `application_code` | `APP` |
 | `visit_claims` | `claim_code` | `CLM` |
 | `admin_roles` | `admin_role_code` | `ROL` |
+| `rewards` | `reward_code` | `RWD` |
+| `reward_redemptions` | `redemption_code` | `RDM` |
 
 Add a row here when a new table gets a code. A prefix is never reused or changed.
 
@@ -193,7 +204,7 @@ Add a row here when a new table gets a code. A prefix is never reused or changed
 get notched. It is made from the venue's name when the venue is created (`KAHWA`, then `KAHWA2`...),
 3–10 capital letters and digits starting with a letter, unique, and an admin may change it. The
 counter phone's QR opens WhatsApp with **"Hey Notchs!, get me notched. KAHWA-482913"**, where
-`482913` is the live code it shows. `GET /api/v1/display/config` returns `scan.link_template`: replace
+`482913` is the live code it shows. `GET /api/v1/display/config` returns `whatsapp_qr.whatsapp_link_template`: replace
 `{code}` with the live code and draw it as a QR.
 
 ## Redis
@@ -242,7 +253,7 @@ production refuse to start until the real values are set.
 |---|---|
 | `JWT_SECRET` | Signs the session cookies. At least 32 characters outside local/development. |
 | `ACCESS_TOKEN_TTL_MINUTES`, `REFRESH_TOKEN_TTL_DAYS` | Session lifetimes (15 minutes, 30 days). |
-| `TOTP_ENCRYPTION_KEY` | Fernet key that encrypts counter phones' code secrets. Required outside local/development. **Never change it without re-encrypting**: existing counters would stop working. |
+| `TOTP_ENCRYPTION_KEY` | Fernet key that encrypts counter phones' code secrets. Required outside local/development. **Never change it without re-encrypting**: existing counters would stop working. Pair real counters only on the live site: one paired through an API with another key can't be read there, so its scans are refused and the log names the counter to pair again. |
 | `EMAIL_DRY_RUN` | `true`: log emails (with their codes and links) instead of sending. Must be `false` in production. |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Resend account key and sender. Needed when `EMAIL_DRY_RUN=false`, unless `SMTP_HOST` is set. |
 | `SMTP_HOST`, `SMTP_PORT` | Local and development only: send to this server instead of Resend. Set `SMTP_HOST=mailpit` with `EMAIL_DRY_RUN=false` to read every email at http://localhost:8025. Mailpit delivers nothing. |
@@ -280,7 +291,7 @@ Venue app endpoints (all under `/api/v1`):
 | `POST /venue/auth/login` | `{email, password}` | Sets the cookies. Same error for any wrong combination; 5 failures lock it for 15 minutes. |
 | `POST /venue/auth/set-password` | `{token, password}` | The page behind the emailed link (`/set-password?token=...`), for the first password and for resets. Logs in. |
 | `POST /venue/auth/forgot-password` | `{email, turnstile_token}` | Always `202` with the same message. |
-| `GET /venue/me` | – | The logged-in member and their venue. Call it when the dashboard loads. |
+| `GET /venue/me` | – | The logged-in member and their venue, and `waiting_codes` (reward codes waiting at the counter now, for the "1 code waiting" badge). Call it when the dashboard loads. |
 | `POST /venue/auth/change-password` | `{current_password, new_password}` | Logged in. Sets new cookies: this device stays logged in, other devices are logged out. |
 | `POST /venue/me/email/send-code` | `{new_email, current_password}` | Logged in. Emails a 6-digit code to the new address. Always `202`. |
 | `POST /venue/me/email/verify` | `{code}` | Logged in. Switches the login email; the old address gets a notice. |
@@ -296,16 +307,22 @@ read them in Mailpit at http://localhost:8025 (`EMAIL_DRY_RUN=false`, `SMTP_HOST
 | `POST /venue-applications/email/verify` | `{email, code}` | Returns `verification_token` (30 minutes). |
 | `POST /venue-applications` | the form + `verification_token` | `201 {application_code}`. Fields: `venue_name`, `category`, `city_id`, `google_maps_url`, `contact_name`, `phone`; optional `landmark`, `latitude` + `longitude`, `notes`. |
 
+**Where a venue is** comes from its Google Maps link, so nobody types coordinates. On submit the API
+opens the link (3 seconds at most, Google's short-link hosts only) and saves the place's exact pin
+as the application's `latitude` and `longitude`, unless the form sent its own. Some links have no
+exact pin: the application still goes through and the admin sets the location. Approval copies it
+to the venue. To fix a venue later: `PATCH /admin/venues/{code}/location`.
+
 Counter phone (one per venue). The owner pairs a spare phone that then shows the rotating code:
 
 | Endpoint | Who | Notes |
 |---|---|---|
 | `GET /venue/counter` | owner | Label, paired, `online` (checked in within 2 minutes), last seen. 404 before the first pairing link. |
 | `POST /venue/counter/pairing-link` | owner | `{url, expires_at}`: open on the phone (or show as a QR it scans). 10 minutes, single use. Creates the counter the first time, re-pairs after. |
-| `PATCH /venue/counter` | owner | `{label}` |
+| `PATCH /venue/counter` | owner | `{counter_name}` |
 | `DELETE /venue/counter` | owner | Removes the counter; the phone stops on its next call. |
 | `POST /display/pair` | phone | `{token}` from the link. Sets the `nx_device` cookie (a year, `/api/v1/display` only) and returns the display config. |
-| `GET /display/config` | phone | Venue, label and TOTP settings (`secret` base32, 6 digits, 30 s, SHA1): the phone makes the codes itself, offline. |
+| `GET /display/config` | phone | Venue, `counter_name` and `code_settings` (TOTP: `secret` base32, 6 digits, 30 s, SHA1): the phone makes the codes itself, offline. 401 `devices.not_paired`: no valid pairing. 401 `devices.pair_again`: paired, but the server can't read the counter's secret, so the owner must make a new pairing link. |
 | `POST /display/heartbeat` | phone | "I'm on", for the owner's online dot. Call about once a minute. |
 
 Pairing gives the counter a new secret, so a replaced phone's codes stop working. The first pairing
@@ -328,6 +345,7 @@ Admin panel (`nx_admin_*` cookies): `POST /admin/auth/login`, `/admin/auth/set-p
 | `GET /admin/venue-applications/{id or APP-code}` | admin, reviewer | One application, with the Maps link. |
 | `POST /admin/venue-applications/{ref}/approve` | admin | Body (all optional): `area_id`, `address`, `latitude` + `longitude`. Creates the venue (`signed`) and the owner's login, then emails the set-password link. |
 | `POST /admin/venue-applications/{ref}/reject` | admin | Body: `reason`, `notify` (default `true` emails the applicant). |
+| `PATCH /admin/venues/{VEN-code}/location` | admin | `{google_maps_url}` or `{latitude, longitude}`, and/or `{area_id}` (in its city). A link with no exact pin is `422 admin.maps_link_unreadable`. The public map follows within a few minutes (it is cached). |
 
 Admin Settings (`/admin/users`, role `admin` only): `GET` lists every admin; `POST {name, email, role}`
 adds one and emails a set-password link; `PATCH /{ADM-code} {role?, is_active?}` changes the role
@@ -365,6 +383,27 @@ bot check are switched on (`GET /admin/system`: states only, never keys), and "S
 (`POST /admin/system/test-email`) sends one to your own address now and shows the provider's
 reason if it is refused. With `EMAIL_DRY_RUN=true` (the default outside production) emails are
 only written to the server log.
+
+## Renamed fields
+
+Some response fields got clearer names (December 2026). **Both names are sent for now, with the
+same value**, so nothing breaks while the website moves over. Use the new names in new code. Once
+the website no longer reads the old ones, remove `OLD_NAMES` (and the old name in each
+`AliasChoices`) from the schemas. Database columns and URLs did not change.
+
+| Where | Old name → new name |
+|---|---|
+| Everywhere | `notch_no` → `notch_number`, `guest_no` → `guest_number`, `visit_no_at_venue` → `visit_number_here`, `as_of` → `calculated_at`, `founding_no` → `founding_number`, `founding_member_no` → `founding_member_number` |
+| Notch counts | `notchs`, `notches`, `notchs_total` → `total_notchs`; `notchs_7d` → `notchs_last_7_days`; `customers_new_7d` → `new_customers_last_7_days` |
+| Kind of place as a code (`cafe`): `/me/notches`, `/me/places`, `/me/home` | `niche` → `category` |
+| Kind of place in words (`café`) | `/me/places`: `label` → `category_name`. `/venue/profile`, `/venue/billing` and claims: `niche` → `category_name` |
+| `/me`, `/me/reward` | `age.adult_confirmed_at` → `age.confirmed_18_plus_at`; `needed` → `new_cafes_needed`, `eligible` → `qualifies_for_reward`, `value_rupees` → `reward_amount_rupees` |
+| `/me/referral` | `code` → `invite_code` (also in `POST /me/referral/inviter`), `link` → `invite_link`, `invited` → `friends_invited`, `rewarded` → `friends_notched` |
+| `/leaderboards` | `rows` → `leaders`, `total_ranked` → `total_people_ranked`, `rank_points_percent` → `points_counted_percent` |
+| `/venue/counter`, `/display/*` | `label` → `counter_name` (also in `PATCH /venue/counter`), `code_interval_s` and `totp.interval_s` → `code_changes_every_seconds`, `totp` → `code_settings`, `scan` → `whatsapp_qr`, `link_template` → `whatsapp_link_template`, `text_example` → `example_message` |
+| `/venue/insights/*` | `days` → `daily_visits`, `previous_days` → `previous_daily_visits`, `target` → `visits_target`, `funnel` → `scan_totals`, `attempts` → `total_scans`, `outcome` → `scan_result`, `segment` → `guest_type`, `average_gap_days` → `average_days_between_visits`, the count `at_risk` → `not_seen_lately` (the `guest_type` value is still `at_risk`) |
+| `/venue/profile` (also in `PATCH`) | `description` → `tagline`, `about` → `full_description` |
+| Admin | `phone_last4` → `phone_last_4_digits`, an application's `phone_e164` → `phone`, `bot_check` → `captcha_status` |
 
 ## WhatsApp webhook
 
@@ -426,9 +465,9 @@ never the numbers, which only come from real Notchs (`app/modules/venues/profile
 
 | Endpoint | Notes |
 |---|---|
-| `GET /venue/profile` | Name, kind of place, scan code, status, city, area, address, landmark, description, opening hours |
-| `PATCH /venue/profile` | Any of `name`, `description` (the tagline, 160), `about` (1000), `address` (300), `landmark` (120), `area_id` (in its city), `opening_hours`, `menu_url` and `website_url` (https links), `instagram_handle`, `contact_phone` (the place's own number), `amenities` (from the fixed list in `venues/amenities.py`), `visible_on_discover`. Kind of place, scan code, status and billing can't be changed here; renaming keeps the link and the scan code |
-| `GET /venue/billing` | `amount_due_paise` (0), `free_months` (3), and the founding discount: `founding_no`, `founding_spots`, `founding_spots_left`, `founding_discount_percent` |
+| `GET /venue/profile` | Name, kind of place, scan code, status, city, area, address, landmark, `tagline`, `full_description`, opening hours |
+| `PATCH /venue/profile` | Any of `name`, `tagline` (160), `full_description` (1000), `address` (300), `landmark` (120), `area_id` (in its city), `opening_hours`, `menu_url` and `website_url` (https links), `instagram_handle`, `contact_phone` (the place's own number), `amenities` (from the fixed list in `venues/amenities.py`), `visible_on_discover`. Kind of place, scan code, status and billing can't be changed here; renaming keeps the link and the scan code |
+| `GET /venue/billing` | `amount_due_paise` (0), `free_months` (3), and the founding discount: `founding_number`, `founding_spots`, `founding_spots_left`, `founding_discount_percent` |
 
 **Founding places and free months** (team decisions, `app/modules/venues/founding.py`): every place
 pays nothing for its first 3 months, then the subscription charges apply (amount not decided).
@@ -467,6 +506,48 @@ café, restaurant, bar, hotel, turf / box ground / gym, theatre, other.
 seconds with every message handled and no over-counting. For real traffic, raise `DB_POOL_SIZE`
 and `DB_MAX_OVERFLOW` (and use the database's pooler, `DB_USE_POOLER=true`), and run on a
 plan that doesn't sleep.
+
+## Audit log
+
+`audit_logs` keeps who did what, to which record, when and from where (IP address and request
+id), for admins, venues and customers (team decision, 25 Dec 2026). The app's database role can
+only add and read rows, never change or delete them. The table is split by month.
+
+- **Writing:** routers build an `Actor` (`actor(request, ActorType.ADMIN, admin.id)`, or
+  `visitor(request)` before a login) and services call `record()` after the change, in the same
+  transaction: if the change fails, its entry goes too. A failed login or a wrong current
+  password is the exception: `record_and_keep()` commits it before the error.
+- **What it holds:** the changed fields only (`before`, `after`), and the record by its public
+  code (`VEN-`, `APP-`, `CLM-`, `RWD-`...). Accounts (`users`, `venue_members`, `admin_users`) are
+  stored by id, since handles and emails change; a venue's Notch is `visits`,
+  `<venue code>/<notch number>`.
+- **Never in it:** phone numbers, emails, names of customers, passwords, tokens, codes or secrets.
+  `clean()` drops keys like `phone`, `email`, `password`, `token`, `otp`, `secret` and a bare
+  `code` even if a caller passes them, and logs the key's name.
+- **Not recorded:** plain page views (only sensitive ones, such as opening a claim's bill photo),
+  scans and Notchs (they have their own tables), routine session refreshes, and failed logins
+  while that email is already locked out.
+- **Recorded so far:** admin and venue logins, failed logins (with the reason), passwords set,
+  changed and reset, wrong current passwords, logouts, a stolen session reused, venue email
+  changes; every admin action (applications, venue status and location, removing a Notch,
+  claims and bill photos, blocking and deleting customers, the admin team, tags, rewards, the
+  test tools); every venue action (profile edits with the changed fields, tags and menu by
+  name, the counter phone as `counter_devices`, `<venue code>/counter`: link, pairing by the
+  phone itself (actor `device`, which also records the venue going live), rename, removal; the
+  application form's email code, verification and submission, as a visitor); every customer
+  action (joining on WhatsApp and agreeing to the privacy notice, login links sent, refused and
+  used, a bad or blocked link (kept), profile edits by field name only, the photo, leaderboard
+  visibility, phone change started, done or refused, deleting their own account (`by: self`;
+  support deletions say `by: support`), starting a claim and sending its bill photo, adding who
+  invited them). Messages from WhatsApp have no IP address. Admins made with `python -m app.cli`
+  or from `FIRST_ADMIN_*` at startup are recorded with the actor `system`.
+- **Keeping:** 2 years. The app can't delete rows; removing old months (and adding the months
+  after December 2027) is a job still to build. Later rows go to the default part of the table
+  until then, so nothing is lost.
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /admin/audit-logs` | Admins (not reviewers) | Newest first, paginated. Filters: `actor_type`; `actor` (an `ADM-` code, a `VEN-` code for that venue's logins and counter phone, or a customer's `@handle`); `about` (any public code, or a `@handle`; a `VEN-` code also finds its Notchs and its logins); `action` (exact, or a group ending in a dot, e.g. `auth.`); `since` and `until` (default: the last 30 days, at most a year apart, else `422 audit.range_invalid`). An unknown `actor` or `about` finds nothing. People are shown by code, handle or venue (`actor.ref`, `actor.name`, `entity_ref`), never by internal id |
 
 ## Customer profile (passport)
 
@@ -539,7 +620,7 @@ the interval and ends by itself, so a server that stops mid-rebuild never blocks
 after 15 days without a Notch, the points that count for rank drop 10% a week (day 16: 90%, day 23:
 80%... down to 0%), and the next Notch brings them all back. The points a customer earned never
 change: the passport shows them all and `points_ledger` is untouched, so changing the rule only takes
-a rebuild. `GET /leaderboards/me` returns `rank_points_percent` and `rank_drops_on`.
+a rebuild. `GET /leaderboards/me` returns `points_counted_percent` and `rank_drops_on`.
 
 Everyone with points is ranked and equal points share a rank. Customers are private by default: they
 keep their place, but their row has no name or handle until they choose to be public.
@@ -549,6 +630,20 @@ keep their place, but their row has no name or handle until they choose to be pu
 | `GET /leaderboards?city_id=&period=month&limit=50` | Public | `period` is `month` or `all`; `limit` up to 100; 60 calls a minute per IP |
 | `GET /leaderboards/me` | Logged-in customer | Their rank and points in their home city, and `is_public` |
 | `PATCH /leaderboards/me` | Logged-in customer | `{is_public}`: show or hide their name |
+
+## Cities
+
+`GET /cities` lists the live cities for the website's city picker and its "Use my location"
+button, as `[{id, slug, name, center}]`. `center` is `[longitude, latitude]`, or null until the
+city has coordinates: such a city can be picked by hand but never matched by location.
+
+The website finds the visitor's nearest city in the browser, then asks for that city's map. **A
+visitor's location is never sent to the API**, so it is never stored or logged. It also never
+changes a customer's home city, which their first scan sets and their rank depends on.
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /cities` | Public | Coming-soon and hidden cities are left out; `sort_order` first, then A to Z; 60 calls a minute per IP; browsers may reuse it for 5 minutes |
 
 ## Map
 
@@ -596,6 +691,82 @@ no starter list, so venues have nothing to pick until an admin adds tags.
 
 Pickers get their options from `GET /api/v1/dropdowns/tags?kind=item`.
 
+## Rewards at each place
+
+A venue offers free items ("Free Cold Coffee") for points customers earn **at that venue**. The
+Notchs team approves each item. This is separate from the monthly reward (`GET /me/reward`).
+
+Rules (team decisions, 21 Dec 2026):
+
+- **Points at a place** are 10 for each counted Notch there, and a customer's visits to one place
+  count once a day (India time). They are worked out from real rows, never stored, and can be spent
+  only at that place. Spending never touches `points_ledger`, City XP or ranks. Points never expire,
+  and they stay when a place leaves Notchs (its rewards just can't be claimed).
+- **A removed Notch** (`POST /admin/venues/{code}/notchs/{n}/revoke`) stops counting at once: its
+  10 points come off the balance there. If that takes the balance below what was already spent,
+  the balance shows 0 and the next visits fill the gap before anything can be claimed again. The
+  venue never sees a debt.
+- **Approval**: a venue suggests a reward (`pending`). Reviewers and admins approve it (`live`, off
+  until the venue switches it on) or turn it down with a note the venue sees (`rejected`). A
+  turned-down reward can be edited and sent again. Nothing is deleted. A venue can have at most 5
+  waiting at once.
+- **Rewards are off for a venue** until an admin (not a reviewer) switches them on. Until then the
+  venue can only ask for early access. Switching them off keeps the rewards; customers just can't
+  claim them.
+- **Claiming**: a customer claims a live reward that is switched on, at a place that is live
+  with rewards on, where they have a counted Notch **today**, if their points there cover it and
+  its daily limit isn't reached (given and waiting claims count; rejected and expired ones don't).
+  Their points are locked and they get a **4-digit code for 10 minutes**. One waiting code per
+  customer per place; tapping Claim again returns the same code.
+- **At the counter**: staff type the code. Only codes claimed at their place work. Valid shows
+  what to hand over; then **give** (the points are spent) or **reject** with a reason (`stock`,
+  `person`, `changed_mind`, `other`; the points come back). Each works once; repeating the same
+  one changes nothing. A code nobody uses expires and its points come back on their own (it
+  counts as expired the moment its time is up; the row is updated when the place's codes are
+  next read). Removing the customer's Notch there, or deleting their account, cancels their
+  waiting codes.
+- **Guessing**: 4 digits are easy to guess, so wrong codes are limited to 20 per place and 10 per
+  venue login in 15 minutes (`429 rewards.too_many_wrong_codes`). An expired real code is not a
+  wrong guess. Codes are compared with `hmac.compare_digest`.
+- **Races**: a claim locks the reward's row (daily limit) and the customer's row (balance), so
+  taps at the same moment can't overspend; give and reject lock the claim. A code is unique among
+  a place's waiting codes (a partial unique index); a clash just draws another.
+- **Venues never see who a customer is**: rewards responses carry totals only, and a claim shows
+  a guest number (as in venue insights), the visit number there, "customer since" and the balance
+  before and after, fixed when it was claimed.
+- Every venue and team change is written to `audit_logs` (see "Audit log").
+- WhatsApp: only the free reply to a customer's own scan may say a reward is ready: when that
+  Notch takes their points there past a reward that is on, at a place that is live with rewards
+  on, the reply names it once (not again at later visits), above the login link. Customers who
+  haven't agreed yet don't get the line. Results of a claim show on the passport page, never in a
+  message we start.
+- **The customer's page** (`GET /me/rewards`) lists every place where they have a counted Notch,
+  with their points there. Places with a ready reward come first, then most points. A place that
+  is paused or closed shows `on_notchs: false`: the points are safe but nothing can be claimed.
+  While rewards are off at a place its rewards aren't listed. `can_claim` also needs a Notch there
+  today.
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /venue/rewards` | Venue owner | `rewards_enabled`, `access_requested_at`, `rules`, `this_month` (`visits`, `rewards_given`, `points_spent`, `points_earned`), `points_customers_hold`, `customers_close_to_reward` (10 points or less from their next reward that is on) and `rewards`, newest sent first |
+| `POST /venue/rewards` | Venue owner | `{name, points_needed, cost_rupees?, daily_limit?, note?}`. `points_needed` is 30, 50, 80, 100 or 150. The name gets "Free " in front if missing (60 characters at most); `note` up to 300. `403 rewards.not_enabled` while rewards are off; `409 rewards.too_many_pending` past 5 |
+| `POST /venue/rewards/{reward_code}/send-again` | Venue owner | The same body, for a turned-down reward only (`409 rewards.not_rejected`) |
+| `PATCH /venue/rewards/{reward_code}` | Venue owner | `{is_on}`, live rewards only (`409 rewards.not_live`). Switching off always works; on needs rewards switched on for the venue |
+| `POST /venue/rewards/access-request` | Venue owner | "Ask for early access". Asking again keeps the first time |
+| `GET /venue/redemptions` | Venue owner | Today's claims (India time), newest first, and `waiting_count` |
+| `POST /venue/redemptions/check` | Venue owner | `{code}` (4 digits) → `{result: valid\|expired\|unknown, redemption}`. Expired means it ran out today |
+| `POST /venue/redemptions/{redemption_code}/give` | Venue owner | `409 rewards.code_expired` or `409 rewards.code_closed` (already rejected) |
+| `POST /venue/redemptions/{redemption_code}/reject` | Venue owner | `{reason}`. `409` as for give |
+| `POST /me/rewards/{reward_code}/claim` | Logged-in customer | `201` with the code and `expires_at`, or `200` with the code already waiting for that reward. `409`: `rewards.paused`, `rewards.place_unavailable`, `rewards.notch_today_needed`, `rewards.not_enough_points`, `rewards.daily_limit_reached`, `rewards.code_waiting` (another reward's code is waiting there). `404` for a reward that isn't approved |
+| `GET /me/rewards` | Logged-in customer | `{points_per_visit, ready_count, places}`. Each place: `venue_code`, `venue_name`, `area_name`, `category`, `visits`, `points` (never below 0), `on_notchs`, `rewards_enabled`, `notched_today`, `rewards` (cheapest first: `reward_code`, `name`, `points_needed`, `is_paused`, `is_ready`, `visits_to_go`, `can_claim`), `ready_reward` (the best one ready), `next_reward` (the cheapest one not covered yet) and `waiting` (a code still working, as for the claim) |
+| `GET /me/rewards/history?page=&size=` | Logged-in customer | Their finished claims, newest first, paginated: the claim's fields plus `result` (`given`, or `returned` when rejected, expired or cancelled and the points came back) |
+| `GET /me/redemptions/{redemption_code}` | Logged-in customer | Their own claim: `waiting`, `given`, `rejected` (with `reject_reason`), `expired` or `cancelled`. The passport checks it for the result |
+| `GET /admin/rewards?status=pending` | Admin or reviewer | Paginated, with the venue's code and name. Pending oldest first; `live` and `rejected` most recently reviewed first |
+| `POST /admin/rewards/{reward_code}/approve` | Admin or reviewer | `409 rewards.not_pending` once reviewed |
+| `POST /admin/rewards/{reward_code}/turn-down` | Admin or reviewer | `{review_note}`, 1–300 characters, shown to the venue |
+| `GET /admin/rewards/access-requests` | Admin | Venues that asked and don't have rewards yet, oldest first |
+| `PATCH /admin/venues/{venue_code}/rewards` | Admin | `{rewards_enabled}` |
+
 ## Dropdowns
 
 Every form gets its option lists from one endpoint, as `[{value, label}]`:
@@ -638,7 +809,7 @@ a team agreement. CI still runs on every PR.
 3. **PRs into `development`**, never from a feature branch straight into `main`.
 4. **Update your branch before merging** if `development` moved on (`git pull origin development`),
    so CI tests what will actually land.
-5. **Migrations:** try them in your own `dev_<name>` schema first, one migration per PR where
+5. **Migrations:** try them on the offline Postgres first, one migration per PR where
    possible. If CI reports multiple Alembic heads, rebase and re-point `down_revision`.
    Never run `alembic upgrade` against `public` by hand.
 6. **Never commit secrets** (`.env`, database URLs, dumps). Share credentials through the

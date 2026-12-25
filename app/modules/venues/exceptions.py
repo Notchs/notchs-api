@@ -52,6 +52,13 @@ class DeviceNotPairedException(UnauthorizedException):
     message = "This phone is not paired with a venue. Ask the venue owner for a pairing link."
 
 
+class DevicePairAgainException(UnauthorizedException):
+    """Paired, but this server can't read the counter's secret. Only pairing again fixes it."""
+
+    error_code = "devices.pair_again"
+    message = "This phone needs to be paired again. Ask the venue owner for a new pairing link."
+
+
 class CounterRateLimitedException(TooManyRequestsException):
     error_code = "counters.rate_limited"
     message = "Too many pairing links. Please try again in an hour."
