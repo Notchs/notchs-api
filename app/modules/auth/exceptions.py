@@ -20,6 +20,13 @@ class NotAuthenticatedException(UnauthorizedException):
     message = "Please log in."
 
 
+class SessionExpiredException(NotAuthenticatedException):
+    """Automatic logout: the login went unused too long, or reached the longest it may last."""
+
+    error_code = "auth.session_expired"
+    message = "You were logged out to keep your account safe. Please log in again."
+
+
 class TokenInvalidException(BadRequestException):
     error_code = "auth.token_invalid"
     message = "This link is invalid or has expired."

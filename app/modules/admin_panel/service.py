@@ -27,8 +27,11 @@ from app.modules.admin_panel.exceptions import (
 )
 from app.modules.admin_panel.repository import AdminPanelRepository
 from app.modules.admin_panel.schemas import (
+    AdminCounterOut,
     AdminCustomerRow,
     AdminNotchRow,
+    AdminVenueDetailOut,
+    AdminVenueLoginOut,
     AdminVenueRow,
     CustomerStatusTarget,
     OverviewOut,
@@ -42,10 +45,13 @@ from app.modules.locations.models import Area
 from app.modules.referrals.service import cancel_for_removed_visit
 from app.modules.rewards.redemptions import cancel_waiting_codes
 from app.modules.scans.models import Visit, VisitStatus
+from app.modules.tags.repository import TagRepository
 from app.modules.users.deletion import delete_customer
 from app.modules.users.models import User, UserStatus
 from app.modules.venues.counters import ONLINE_WITHIN
-from app.modules.venues.models import Venue, VenueStatus
+from app.modules.venues.models import CounterDevice, Venue, VenueMember, VenueStatus
+from app.modules.venues.profile import VenueProfileService
+from app.modules.venues.schemas import VenueProfileUpdate
 
 logger = get_logger(__name__)
 
@@ -112,6 +118,50 @@ class AdminPanelService:
             for row in rows
         ]
         return PaginatedResponse.build(items, total, pagination.page, pagination.size)
+
+    async def venue_detail(self, venue_code: str) -> AdminVenueDetailOut:
+        now = datetime.now(UTC)
+        row = await self.repository.venue_row(
+            venue_code, week_ago=ist_date(now) - timedelta(days=6)
+        )
+        if row is None:
+            raise AdminVenueNotFoundException()
+        venue: Venue = row.Venue
+        counter = await self.repository.counter_of(venue.id)
+        tags = TagRepository(self.session)
+        return AdminVenueDetailOut(
+            profile=await VenueProfileService(self.session).profile_of(venue.id),
+            status_reason=venue.status_reason,
+            joined_at=venue.created_at,
+            signed_at=venue.signed_at,
+            live_at=venue.live_at,
+            closed_at=venue.closed_at,
+            latitude=venue.latitude,
+            longitude=venue.longitude,
+            founding_number=venue.founding_venue_no,
+            free_until=venue.free_until,
+            rewards_enabled=venue.rewards_enabled,
+            rewards_requested_at=venue.rewards_requested_at,
+            total_notchs=row.total_notchs,
+            notchs_last_7_days=row.notchs_last_7_days,
+            tags=[tag.name for tag in await tags.venue_tags(venue.id)],
+            menu_items=[tag.name for tag in await tags.venue_items(venue.id)],
+            application_code=await self.repository.application_code_of(venue.id),
+            counter=_counter_out(counter, now) if counter else None,
+            logins=[_login_out(m) for m in await self.repository.logins_of(venue.id)],
+        )
+
+    async def update_venue(
+        self, who: Actor, venue_code: str, body: VenueProfileUpdate
+    ) -> AdminVenueDetailOut:
+        """The fields the venue itself can edit, with the same rules (venues/profile.py). Never
+        its kind of place (team decision, 25 Dec 2026). Audited as `venue.profile_updated`, by
+        the admin."""
+        venue = await self.repository.venue_by_code(venue_code)
+        if venue is None:
+            raise AdminVenueNotFoundException()
+        await VenueProfileService(self.session).update_venue(venue.id, body, who=who)
+        return await self.venue_detail(venue_code)
 
     async def set_venue_status(
         self,
@@ -327,6 +377,36 @@ class AdminPanelService:
         # Audited inside, with the deletion (the account's id only).
         await delete_customer(self.session, self.redis, user.id, who=who)
         logger.info("Admin %s deleted customer %s on request", who.id, user.id)
+
+
+def _counter_out(counter: CounterDevice, now: datetime) -> AdminCounterOut:
+    paired = counter.token_hash is not None
+    return AdminCounterOut(
+        label=counter.label,
+        status=counter.status,
+        paired=paired,
+        online=paired
+        and counter.last_seen_at is not None
+        and now - counter.last_seen_at <= ONLINE_WITHIN,
+        paired_at=counter.paired_at,
+        last_seen_at=counter.last_seen_at,
+        device_model=counter.device_model,
+        app_version=counter.app_version,
+    )
+
+
+def _login_out(member: VenueMember) -> AdminVenueLoginOut:
+    """The phone number by its last 4 digits only (team decision, 25 Dec 2026)."""
+    return AdminVenueLoginOut(
+        name=member.name,
+        email=member.email,
+        phone_last_4=member.phone_e164[-4:],
+        role=member.role,
+        status=member.status,
+        password_set=member.password_hash is not None,
+        last_login_at=member.last_login_at,
+        created_at=member.created_at,
+    )
 
 
 def _location(venue: Venue, area: Area | None) -> dict[str, object]:

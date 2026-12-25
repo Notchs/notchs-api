@@ -252,7 +252,8 @@ production refuse to start until the real values are set.
 | Setting | Purpose |
 |---|---|
 | `JWT_SECRET` | Signs the session cookies. At least 32 characters outside local/development. |
-| `ACCESS_TOKEN_TTL_MINUTES`, `REFRESH_TOKEN_TTL_DAYS` | Session lifetimes (15 minutes, 30 days). |
+| `ACCESS_TOKEN_TTL_MINUTES` | How long an access cookie works before the site refreshes it (15 minutes). |
+| `ADMIN_SESSION_IDLE_MINUTES`, `ADMIN_SESSION_MAX_HOURS`, `VENUE_SESSION_IDLE_DAYS`, `VENUE_SESSION_MAX_DAYS`, `CUSTOMER_SESSION_IDLE_DAYS`, `CUSTOMER_SESSION_MAX_DAYS` | Automatic logout (team decision, 25 Dec 2026): a login ends after the idle time with no use, and in any case the max time after logging in. Defaults: admins 60 minutes / 12 hours, venues 7 / 30 days, customers 30 / 90 days. A refresh after that is `401 auth.session_expired` (audited). |
 | `TOTP_ENCRYPTION_KEY` | Fernet key that encrypts counter phones' code secrets. Required outside local/development. **Never change it without re-encrypting**: existing counters would stop working. Pair real counters only on the live site: one paired through an API with another key can't be read there, so its scans are refused and the log names the counter to pair again. |
 | `EMAIL_DRY_RUN` | `true`: log emails (with their codes and links) instead of sending. Must be `false` in production. |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Resend account key and sender. Needed when `EMAIL_DRY_RUN=false`, unless `SMTP_HOST` is set. |
@@ -346,6 +347,12 @@ Admin panel (`nx_admin_*` cookies): `POST /admin/auth/login`, `/admin/auth/set-p
 | `POST /admin/venue-applications/{ref}/approve` | admin | Body (all optional): `area_id`, `address`, `latitude` + `longitude`. Creates the venue (`signed`) and the owner's login, then emails the set-password link. |
 | `POST /admin/venue-applications/{ref}/reject` | admin | Body: `reason`, `notify` (default `true` emails the applicant). |
 | `PATCH /admin/venues/{VEN-code}/location` | admin | `{google_maps_url}` or `{latitude, longitude}`, and/or `{area_id}` (in its city). A link with no exact pin is `422 admin.maps_link_unreadable`. The public map follows within a few minutes (it is cached). |
+| `GET /admin/venues/{VEN-code}` | admin, reviewer | Everything about one venue: `profile` (the same as the venue's own `GET /venue/profile`, with its area and amenity options), status reason and dates, location, founding number, free-until date, rewards, real Notch counts, tags and menu by name, its `APP-` code, the counter phone, and its logins (name, email, status, whether a password is set, last login; the phone number as its last 4 digits only, team decision 25 Dec 2026). Unknown: `404 admin.venue_not_found`. |
+| `PATCH /admin/venues/{VEN-code}` | admin | Fixes the fields the venue edits itself, with the same rules (body as `PATCH /venue/profile`; an area of another city is `400 venues.location_invalid`). Never the kind of place: a `category` sent is ignored (team decision, 25 Dec 2026: founding numbers and points depend on it). Audited as `venue.profile_updated` by the admin. Returns the venue page. |
+| `POST /admin/venues/{VEN-code}/owner/send-link` | admin | Emails the owner a new set-password link: the welcome email while no password is set, a password-reset email after. Older links stop working. A login that is turned off is `409 admin.venue_login_disabled`. |
+| `PUT /admin/venues/{VEN-code}/owner/email` | admin | `{email}`: fixes a wrong email. The old address may be a stranger's who used the link sent there, so the password is cleared (the login goes back to `invited`), every session and link ends, and only the new address gets a link; the old address is not told. `409 auth.email_taken`, `422 auth.email_unchanged`, `422 auth.email_not_allowed`. |
+| `POST /admin/venues/{VEN-code}/owner/sign-out` | admin | Ends every session of the owner (a lost phone). Their last access cookie works up to 15 more minutes. |
+| `POST /admin/venues/{VEN-code}/owner/unblock` | admin | Lifts the 15-minute lock after too many wrong passwords. Returns `{was_blocked}`. |
 
 Admin Settings (`/admin/users`, role `admin` only): `GET` lists every admin; `POST {name, email, role}`
 adds one and emails a set-password link; `PATCH /{ADM-code} {role?, is_active?}` changes the role
@@ -539,7 +546,7 @@ only add and read rows, never change or delete them. The table is split by month
   used, a bad or blocked link (kept), profile edits by field name only, the photo, leaderboard
   visibility, phone change started, done or refused, deleting their own account (`by: self`;
   support deletions say `by: support`), starting a claim and sending its bill photo, adding who
-  invited them). Messages from WhatsApp have no IP address. Admins made with `python -m app.cli`
+  invited them). Admins helping a venue owner log in (`venue_member.link_sent`, `.email_changed`, `.signed_out`, `.unblocked`) and automatic logouts (`auth.session_expired`, actor `system`, reason `idle` or `max_age`). Messages from WhatsApp have no IP address. Admins made with `python -m app.cli`
   or from `FIRST_ADMIN_*` at startup are recorded with the actor `system`.
 - **Keeping:** 2 years. The app can't delete rows; removing old months (and adding the months
   after December 2027) is a job still to build. Later rows go to the default part of the table

@@ -11,8 +11,9 @@ from pydantic import Field, model_validator
 
 from app.common.google_maps import GoogleMapsUrl
 from app.common.schemas import BaseSchema, RenamedFieldsSchema
+from app.modules.auth.emails import Email
 from app.modules.users.models import UserStatus
-from app.modules.venues.schemas import Latitude, Longitude
+from app.modules.venues.schemas import Latitude, Longitude, VenueProfileOut
 
 
 class OverviewOut(RenamedFieldsSchema):
@@ -52,6 +53,63 @@ class AdminVenueRow(RenamedFieldsSchema):
     # None: not located yet, so it can't show on the public map.
     latitude: Decimal | None
     longitude: Decimal | None
+
+
+class AdminCounterOut(BaseSchema):
+    """The venue's counter phone (venues/counters.py)."""
+
+    label: str
+    status: str
+    paired: bool
+    online: bool
+    paired_at: datetime | None
+    last_seen_at: datetime | None
+    device_model: str | None
+    app_version: str | None
+
+
+class AdminVenueLoginOut(BaseSchema):
+    """A login to the venue site, to help its owner get in. The phone number is never shown in
+    full (team decision, 25 Dec 2026): only its last 4 digits."""
+
+    name: str
+    email: str
+    phone_last_4: str
+    role: str
+    # invited (no password yet), active or disabled.
+    status: str
+    password_set: bool
+    last_login_at: datetime | None
+    created_at: datetime
+
+
+class AdminVenueDetailOut(BaseSchema):
+    """Everything about one venue for the team. `profile` is what the venue edits (and what
+    `PATCH /admin/venues/{venue_code}` changes), the same as the venue's own `GET /venue/profile`.
+    Every count comes from real Notchs."""
+
+    profile: VenueProfileOut
+    # Why it is paused or closed; for the team only.
+    status_reason: str | None
+    joined_at: datetime
+    signed_at: datetime | None
+    live_at: datetime | None
+    closed_at: datetime | None
+    # None: not located yet, so it can't show on the public map.
+    latitude: Decimal | None
+    longitude: Decimal | None
+    founding_number: int | None
+    free_until: date | None
+    rewards_enabled: bool
+    rewards_requested_at: datetime | None
+    total_notchs: int
+    notchs_last_7_days: int
+    tags: list[str]
+    menu_items: list[str]
+    # The application it was approved from (APP-...), if any.
+    application_code: str | None
+    counter: AdminCounterOut | None
+    logins: list[AdminVenueLoginOut]
 
 
 class VenueLocationIn(BaseSchema):
@@ -145,3 +203,14 @@ class CustomerStatusIn(BaseSchema):
 class CustomerDeleteIn(BaseSchema):
     # The customer's handle typed again, so the wrong account can't be deleted by a slip.
     confirm: str = Field(min_length=3, max_length=30)
+
+
+class VenueLoginEmailIn(BaseSchema):
+    """The owner's right email, when the one on the application was wrong."""
+
+    email: Email
+
+
+class VenueUnblockOut(BaseSchema):
+    # False: there was no lock to lift.
+    was_blocked: bool
