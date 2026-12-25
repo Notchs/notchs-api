@@ -119,3 +119,7 @@ class VenueMeOut(BaseSchema):
     session: SessionOut | None = None
     # Reward codes waiting at the counter now (the "1 code waiting" badge). Only on GET /me.
     waiting_codes: int | None = None
+    # What this login may do on the venue site, as "module.action" keys, e.g.
+    # "counter_phone.delete" (venues/permissions.py). The site hides what isn't here; the API
+    # refuses it anyway. Account (password, email) is always allowed. Only on GET /me.
+    permissions: list[str] | None = None

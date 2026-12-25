@@ -29,6 +29,7 @@ from app.modules.auth.exceptions import (
     AdminPermissionDeniedException,
     AdminRoleRequiredException,
     NotAuthenticatedException,
+    VenuePermissionDeniedException,
 )
 from app.modules.auth.sessions import (
     SessionService,
@@ -38,6 +39,8 @@ from app.modules.auth.sessions import (
 )
 from app.modules.users.models import User
 from app.modules.venues.models import VenueMember
+from app.modules.venues.permissions import VenueModule, venue_key
+from app.modules.venues.roles import role_permissions
 
 
 def _login_cookie(subject_type: SubjectType, who: str, how: str) -> APIKeyCookie:
@@ -124,6 +127,26 @@ def allow(module: Module, action: Action) -> Any:
             raise AdminPermissionDeniedException()
 
     check.__name__ = f"allow_{needed.replace('.', '_')}"
+    return Depends(check)
+
+
+def venue_allow(module: VenueModule, action: Action) -> Any:
+    """A venue endpoint's tick, for the route's `dependencies` (like `allow` for admins):
+
+        @router.delete("", dependencies=[venue_allow(COUNTER_PHONE, DELETE)])
+        async def unpair(member: CurrentVenueMember, ...): ...
+
+    Ticks are per role and the same for every venue; without it: 403 `venue.permission_denied`.
+    Account endpoints (login, password, email) never need one."""
+    needed = venue_key(module, action)
+
+    async def check(
+        member: Annotated[VenueMember, Depends(current_venue_member)], session: DBSession
+    ) -> None:
+        if needed not in await role_permissions(session, member.role):
+            raise VenuePermissionDeniedException()
+
+    check.__name__ = f"venue_allow_{needed.replace('.', '_')}"
     return Depends(check)
 
 

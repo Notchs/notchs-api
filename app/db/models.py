@@ -19,7 +19,13 @@ from app.modules.scans.models import PointsEntry, ScanSession, Visit
 from app.modules.tags.models import Tag, VenueItem, VenueTag, VisitTag
 from app.modules.users.models import User
 from app.modules.venue_applications.models import VenueApplication
-from app.modules.venues.models import CounterDevice, Venue, VenueMember, VenuePhoto
+from app.modules.venues.models import (
+    CounterDevice,
+    Venue,
+    VenueMember,
+    VenuePhoto,
+    VenueRolePermission,
+)
 from app.modules.whatsapp.models import WhatsAppMessage
 
 __all__ = [
@@ -46,6 +52,7 @@ __all__ = [
     "VenueItem",
     "VenueMember",
     "VenuePhoto",
+    "VenueRolePermission",
     "VenueTag",
     "Visit",
     "VisitClaim",

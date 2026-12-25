@@ -18,6 +18,7 @@ from collections.abc import Iterable
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.permissions import ordered as in_grid_order
 from app.core.logging import get_logger
 from app.modules.admin_users.exceptions import (
     AdminPermissionUnknownException,
@@ -44,16 +45,10 @@ from app.modules.audit.service import Actor, record
 
 logger = get_logger(__name__)
 
-# The grid's order: modules as listed, then view, create, edit, delete.
-_ORDER = {
-    f"{module.value}.{action.value}": (m, a)
-    for m, (module, info) in enumerate(MODULES.items())
-    for a, action in enumerate(info.actions)
-}
-
 
 def ordered(keys: Iterable[str]) -> list[str]:
-    return sorted(keys, key=lambda k: _ORDER.get(k, (len(_ORDER), 0)))
+    """The grid's order: modules as listed, then view, create, edit, delete."""
+    return in_grid_order(keys, MODULES)
 
 
 def permission_modules() -> list[PermissionModuleOut]:
