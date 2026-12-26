@@ -19,7 +19,8 @@ async def test_needs_an_admin(api: AsyncClient, db, redis) -> None:
     assert (await api.get("/admin/system")).status_code == 401
     assert (await api.post("/admin/system/test-email")).status_code == 401
     reviewer = await make_admin(db, redis, api, AdminRole.REVIEWER)
-    assert (await api.get("/admin/system", cookies=reviewer)).status_code == 200
+    # System management is for the Admin role only (team decision, 25 Dec 2026).
+    assert (await api.get("/admin/system", cookies=reviewer)).status_code == 403
     assert (await api.post("/admin/system/test-email", cookies=reviewer)).status_code == 403
 
 

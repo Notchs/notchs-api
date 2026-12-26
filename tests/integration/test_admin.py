@@ -303,7 +303,8 @@ async def test_reviewer_can_view_but_not_decide(db, redis, api: AsyncClient, cit
 
     assert listed.status_code == 200
     assert approved.status_code == 403
-    assert approved.json()["error"]["code"] == "auth.admin_role_required"
+    # Reviewer has "Venue applications: view", not edit (migration 0017).
+    assert approved.json()["error"]["code"] == "admin.permission_denied"
 
 
 # --- reject -----------------------------------------------------------------------------

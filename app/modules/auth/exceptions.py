@@ -63,8 +63,24 @@ class EmailUnchangedException(UnprocessableException):
 
 
 class AdminRoleRequiredException(ForbiddenException):
+    """Team, roles and system: only the Admin role (System management)."""
+
     error_code = "auth.admin_role_required"
-    message = "Only admins can do this. Reviewers can view but not change it."
+    message = "Only admins can do this."
+
+
+class VenuePermissionDeniedException(ForbiddenException):
+    """The venue login's role doesn't have this tick (venues/permissions.py)."""
+
+    error_code = "venue.permission_denied"
+    message = "Your login can't do this. Contact Notchs support if you need it."
+
+
+class AdminPermissionDeniedException(ForbiddenException):
+    """The admin's role doesn't have this tick (admin_users/permissions.py)."""
+
+    error_code = "admin.permission_denied"
+    message = "Your role doesn't allow this. Ask an admin."
 
 
 class PasswordInvalidException(UnprocessableException):

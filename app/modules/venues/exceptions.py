@@ -4,6 +4,7 @@ from app.common.exceptions import (
     NotFoundException,
     TooManyRequestsException,
     UnauthorizedException,
+    UnprocessableException,
 )
 
 
@@ -62,3 +63,13 @@ class DevicePairAgainException(UnauthorizedException):
 class CounterRateLimitedException(TooManyRequestsException):
     error_code = "counters.rate_limited"
     message = "Too many pairing links. Please try again in an hour."
+
+
+class VenueRoleNotFoundException(NotFoundException):
+    error_code = "venue_roles.not_found"
+    message = "Venue role not found."
+
+
+class VenuePermissionUnknownException(UnprocessableException):
+    error_code = "venue_roles.permission_unknown"
+    message = "One of these permissions doesn't exist. Reload the page and try again."

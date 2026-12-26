@@ -7,14 +7,17 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.common.dependencies import DBSession, Pagination
+from app.common.permissions import Action
 from app.common.schemas import CustomResponse, PaginatedResponse
+from app.modules.admin_users.permissions import Module
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import actor
-from app.modules.auth.dependencies import CurrentAdmin, CurrentFullAdmin, CurrentVenueMember
+from app.modules.auth.dependencies import CurrentAdmin, CurrentVenueMember, allow, venue_allow
 from app.modules.tags.models import TagKind
 from app.modules.tags.repository import TagRepository
 from app.modules.tags.schemas import TagCreate, TagOut, TagUpdate, VenueItemsIn, VenueTagsIn
 from app.modules.tags.service import TagService
+from app.modules.venues.permissions import VenueModule
 
 admin_router = APIRouter(prefix="/admin/tags", tags=["Admin: tags"])
 venue_router = APIRouter(prefix="/venue", tags=["Venue tags"])
@@ -35,7 +38,10 @@ def _out(tags) -> list[TagOut]:
 
 
 @admin_router.get(
-    "", response_model=CustomResponse[PaginatedResponse[TagOut]], summary="All tags, by name"
+    "",
+    dependencies=[allow(Module.TAGS, Action.VIEW)],
+    response_model=CustomResponse[PaginatedResponse[TagOut]],
+    summary="All tags, by name",
 )
 async def list_tags(
     _: CurrentAdmin, service: TagServiceDep, pagination: Pagination, kind: TagKind | None = None
@@ -45,7 +51,12 @@ async def list_tags(
     return CustomResponse(message="OK", data=page)
 
 
-@admin_router.get("/{tag_id}", response_model=CustomResponse[TagOut], summary="One tag")
+@admin_router.get(
+    "/{tag_id}",
+    dependencies=[allow(Module.TAGS, Action.VIEW)],
+    response_model=CustomResponse[TagOut],
+    summary="One tag",
+)
 async def get_tag(
     tag_id: uuid.UUID, _: CurrentAdmin, service: TagServiceDep
 ) -> CustomResponse[TagOut]:
@@ -54,12 +65,13 @@ async def get_tag(
 
 @admin_router.post(
     "",
+    dependencies=[allow(Module.TAGS, Action.CREATE)],
     status_code=status.HTTP_201_CREATED,
     response_model=CustomResponse[TagOut],
     summary="Add a tag",
 )
 async def create_tag(
-    body: TagCreate, request: Request, admin: CurrentFullAdmin, service: TagServiceDep
+    body: TagCreate, request: Request, admin: CurrentAdmin, service: TagServiceDep
 ) -> CustomResponse[TagOut]:
     tag = await service.create(body, actor(request, ActorType.ADMIN, admin.id))
     return CustomResponse(message="Added.", data=TagOut.model_validate(tag))
@@ -67,6 +79,7 @@ async def create_tag(
 
 @admin_router.patch(
     "/{tag_id}",
+    dependencies=[allow(Module.TAGS, Action.EDIT)],
     response_model=CustomResponse[TagOut],
     summary="Rename a tag, or change its kind while nothing uses it",
 )
@@ -74,7 +87,7 @@ async def update_tag(
     tag_id: uuid.UUID,
     body: TagUpdate,
     request: Request,
-    admin: CurrentFullAdmin,
+    admin: CurrentAdmin,
     service: TagServiceDep,
 ) -> CustomResponse[TagOut]:
     tag = await service.update(tag_id, body, actor(request, ActorType.ADMIN, admin.id))
@@ -83,11 +96,12 @@ async def update_tag(
 
 @admin_router.delete(
     "/{tag_id}",
+    dependencies=[allow(Module.TAGS, Action.DELETE)],
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a tag, unless customers have picked it",
 )
 async def delete_tag(
-    tag_id: uuid.UUID, request: Request, admin: CurrentFullAdmin, service: TagServiceDep
+    tag_id: uuid.UUID, request: Request, admin: CurrentAdmin, service: TagServiceDep
 ) -> Response:
     await service.delete(tag_id, actor(request, ActorType.ADMIN, admin.id))
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -96,7 +110,12 @@ async def delete_tag(
 # --- venues -----------------------------------------------------------------------------------
 
 
-@venue_router.get("/tags", response_model=CustomResponse[list[TagOut]], summary="What the place is")
+@venue_router.get(
+    "/tags",
+    dependencies=[venue_allow(VenueModule.MENU_TAGS, Action.VIEW)],
+    response_model=CustomResponse[list[TagOut]],
+    summary="What the place is",
+)
 async def get_venue_tags(
     member: CurrentVenueMember, session: DBSession
 ) -> CustomResponse[list[TagOut]]:
@@ -105,7 +124,10 @@ async def get_venue_tags(
 
 
 @venue_router.put(
-    "/tags", response_model=CustomResponse[list[TagOut]], summary="Replace the venue's tags (max 5)"
+    "/tags",
+    dependencies=[venue_allow(VenueModule.MENU_TAGS, Action.EDIT)],
+    response_model=CustomResponse[list[TagOut]],
+    summary="Replace the venue's tags (max 5)",
 )
 async def set_venue_tags(
     body: VenueTagsIn, request: Request, member: CurrentVenueMember, service: TagServiceDep
@@ -116,7 +138,10 @@ async def set_venue_tags(
 
 
 @venue_router.get(
-    "/items", response_model=CustomResponse[list[TagOut]], summary="The 'What did you try?' menu"
+    "/items",
+    dependencies=[venue_allow(VenueModule.MENU_TAGS, Action.VIEW)],
+    response_model=CustomResponse[list[TagOut]],
+    summary="The 'What did you try?' menu",
 )
 async def get_venue_items(
     member: CurrentVenueMember, session: DBSession
@@ -127,6 +152,7 @@ async def get_venue_items(
 
 @venue_router.put(
     "/items",
+    dependencies=[venue_allow(VenueModule.MENU_TAGS, Action.EDIT)],
     response_model=CustomResponse[list[TagOut]],
     summary="Replace the menu, in order (max 10)",
 )

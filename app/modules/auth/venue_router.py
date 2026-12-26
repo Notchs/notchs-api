@@ -30,6 +30,8 @@ from app.modules.auth.sessions import IssuedSession
 from app.modules.auth.venue_auth import LoggedIn, VenueAuthService
 from app.modules.rewards.customer import waiting_count
 from app.modules.venues.models import Venue, VenueMember
+from app.modules.venues.permissions import venue_ordered
+from app.modules.venues.roles import role_permissions
 
 router = APIRouter(prefix="/venue", tags=["Venue auth"])
 
@@ -127,6 +129,7 @@ async def me(
 ) -> CustomResponse[VenueMeOut]:
     data = _me(member, await auth.venue_of(member))
     data.waiting_codes = await waiting_count(session, member.venue_id)
+    data.permissions = venue_ordered(await role_permissions(session, member.role))
     return CustomResponse(message="OK", data=data)
 
 

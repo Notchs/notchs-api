@@ -1,9 +1,11 @@
 """Notchs team accounts for the admin panel, and the roles that decide what each can do.
 
 Login (password, sessions) is in the auth module. Roles are data (`admin_roles`, with ticked
-permissions in `admin_role_permissions`). Until the roles screen exists (admin module) there are
-two built-in roles, made by migration 0012: "Admin" (`is_owner`: everything) and "Reviewer".
-The API still speaks of the access level `admin` / `reviewer` (`AdminRole`), worked out from them.
+permissions in `admin_role_permissions`, see permissions.py). Two are built in (migration 0012):
+"Admin" (`is_owner`: everything, locked) and "Reviewer". Others are made, renamed and deleted only
+with `python -m app.cli` (team decision, 25 Dec 2026); the Roles editor only changes their ticks.
+The API still sends the access level `admin` / `reviewer` (`AdminRole`): `admin` means the Admin
+role, `reviewer` any other role.
 """
 
 import uuid
@@ -23,6 +25,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, Entity, in_values, public_code_column
+from app.modules.admin_users.permissions import ALL, known
 from app.modules.auth.enums import AccountStatus
 
 ADMIN_ROLE_NAME = "Admin"
@@ -52,6 +55,18 @@ class AdminRoleDefinition(Entity):
     description: Mapped[str | None] = mapped_column(String(200))
     # Every permission, present and future. Cannot be edited or deleted.
     is_owner: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
+    # Loaded with the role (one more query), so checking a permission needs none.
+    permission_rows: Mapped[list[AdminRolePermission]] = relationship(
+        lazy="selectin", cascade="all, delete-orphan", passive_deletes=True
+    )
+
+    @property
+    def permissions(self) -> frozenset[str]:
+        """What this role may do: everything for Admin, else its ticks still in the list."""
+        if self.is_owner:
+            return ALL
+        return known(row.permission for row in self.permission_rows)
 
 
 class AdminRolePermission(Base):
@@ -120,3 +135,7 @@ class AdminUser(Entity):
     @property
     def access(self) -> AdminRole:
         return AdminRole.ADMIN if self.role.is_owner else AdminRole.REVIEWER
+
+    @property
+    def permissions(self) -> frozenset[str]:
+        return self.role.permissions
