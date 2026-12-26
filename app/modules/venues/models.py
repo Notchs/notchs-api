@@ -27,7 +27,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.base import Entity, in_values, public_code_column
+from app.db.base import Base, Entity, in_values, public_code_column
 from app.modules.auth.enums import AccountStatus
 from app.modules.locations.models import SLUG_REGEX
 from app.modules.users.models import INSTAGRAM_REGEX
@@ -200,6 +200,17 @@ class VenuePhoto(Entity):
 class VenueMemberRole(StrEnum):
     OWNER = "owner"
     MANAGER = "manager"  # Phase 2. For now every venue has one login, its owner.
+
+
+class VenueRolePermission(Base):
+    """One ticked permission of a venue role (venues/permissions.py), the same for every venue.
+    Changed only by the Notchs team in the Roles editor. Unknown keys are ignored when read."""
+
+    __tablename__ = "venue_role_permissions"
+    __table_args__ = (CheckConstraint(in_values("role", VenueMemberRole), name="role_valid"),)
+
+    role: Mapped[str] = mapped_column(String(20), primary_key=True)
+    permission: Mapped[str] = mapped_column(String(40), primary_key=True)
 
 
 class VenueMember(Entity):

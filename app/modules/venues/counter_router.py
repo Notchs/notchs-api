@@ -6,11 +6,12 @@ from fastapi import APIRouter, Depends, Request, Response, Security, status
 from fastapi.security import APIKeyCookie
 
 from app.common.dependencies import DBSession, RedisClient
+from app.common.permissions import Action
 from app.common.schemas import CustomResponse
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import actor, visitor
 from app.modules.auth.cookies import DEVICE_COOKIE, set_device_cookie
-from app.modules.auth.dependencies import CurrentVenueMember
+from app.modules.auth.dependencies import CurrentVenueMember, venue_allow
 from app.modules.auth.schemas import ConsumeLinkIn
 from app.modules.venues.counter_schemas import (
     CounterOut,
@@ -21,6 +22,7 @@ from app.modules.venues.counter_schemas import (
 from app.modules.venues.counters import CounterService, counter_out
 from app.modules.venues.exceptions import DeviceNotPairedException
 from app.modules.venues.models import CounterDevice, Venue
+from app.modules.venues.permissions import VenueModule
 
 owner_router = APIRouter(prefix="/venue/counter", tags=["Venue counter phone"])
 display_router = APIRouter(prefix="/display", tags=["Counter phone display"])
@@ -61,7 +63,12 @@ CurrentCounter = Annotated[tuple[CounterDevice, Venue], Depends(current_counter)
 # --- owner ----------------------------------------------------------------------------------
 
 
-@owner_router.get("", response_model=CustomResponse[CounterOut], summary="The counter phone")
+@owner_router.get(
+    "",
+    dependencies=[venue_allow(VenueModule.COUNTER_PHONE, Action.VIEW)],
+    response_model=CustomResponse[CounterOut],
+    summary="The counter phone",
+)
 async def get_counter(
     member: CurrentVenueMember, service: CounterServiceDep
 ) -> CustomResponse[CounterOut]:
@@ -70,6 +77,7 @@ async def get_counter(
 
 @owner_router.post(
     "/pairing-link",
+    dependencies=[venue_allow(VenueModule.COUNTER_PHONE, Action.CREATE)],
     status_code=status.HTTP_201_CREATED,
     response_model=CustomResponse[PairingLinkOut],
     summary="A 10-minute link to pair (or re-pair) the counter phone",
@@ -81,7 +89,12 @@ async def pairing_link(
     return CustomResponse(message="Open this link on the counter phone.", data=link)
 
 
-@owner_router.patch("", response_model=CustomResponse[CounterOut], summary="Rename the counter")
+@owner_router.patch(
+    "",
+    dependencies=[venue_allow(VenueModule.COUNTER_PHONE, Action.EDIT)],
+    response_model=CustomResponse[CounterOut],
+    summary="Rename the counter",
+)
 async def rename(
     body: CounterRenameIn, request: Request, member: CurrentVenueMember, service: CounterServiceDep
 ) -> CustomResponse[CounterOut]:
@@ -90,7 +103,12 @@ async def rename(
     return CustomResponse(message="Saved.", data=counter_out(counter))
 
 
-@owner_router.delete("", status_code=status.HTTP_204_NO_CONTENT, summary="Remove the counter phone")
+@owner_router.delete(
+    "",
+    dependencies=[venue_allow(VenueModule.COUNTER_PHONE, Action.DELETE)],
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove the counter phone",
+)
 async def unpair(
     request: Request, member: CurrentVenueMember, service: CounterServiceDep
 ) -> Response:

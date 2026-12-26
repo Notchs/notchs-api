@@ -9,7 +9,7 @@ Built with **FastAPI**, **SQLAlchemy 2.0 (async)**, **PostgreSQL** and **Alembic
 notchs-api/
 ├── app/
 │   ├── main.py                 # App factory: middleware, exception handlers, routers
-│   ├── cli.py                  # python -m app.cli: seed, create-admin, admin-link
+│   ├── cli.py                  # python -m app.cli: seed, create-admin, admin-link, roles
 │   ├── api/
 │   │   └── router.py           # Registers every module router under /api/v1
 │   ├── jobs/                   # Background jobs on Redis: queue, worker, the email job
@@ -354,16 +354,96 @@ Admin panel (`nx_admin_*` cookies): `POST /admin/auth/login`, `/admin/auth/set-p
 | `POST /admin/venues/{VEN-code}/owner/sign-out` | admin | Ends every session of the owner (a lost phone). Their last access cookie works up to 15 more minutes. |
 | `POST /admin/venues/{VEN-code}/owner/unblock` | admin | Lifts the 15-minute lock after too many wrong passwords. Returns `{was_blocked}`. |
 
-Admin Settings (`/admin/users`, role `admin` only): `GET` lists every admin; `POST {name, email, role}`
-adds one and emails a set-password link; `PATCH /{ADM-code} {role?, is_active?}` changes the role
-or turns them off (which logs them out at once); `POST /{ADM-code}/link` emails a new link. Nobody
-can remove their own admin access and there is always an active admin. The CLI below is only
-needed for the very first admin.
+Admin Settings (`/admin/users`, Admin role only): `GET` lists every admin (with `role_code` and
+`role_name`); `POST {name, email, role_code}` adds one and emails a set-password link;
+`PATCH /{ADM-code} {role_code?, is_active?}` changes the role or turns them off (which logs them
+out at once); `POST /{ADM-code}/link` emails a new link. `role: "admin" | "reviewer"` still works
+instead of `role_code`. Nobody can remove their own admin access and there is always an active
+admin. The CLI below is only needed for the very first admin.
 
 Each admin has a `status`: `invited` until they use their set-password link, then `active`, or
-`disabled` when turned off (with who did it and when). Roles are rows in `admin_roles`: until the
-roles screen exists there are two built-in ones, "Admin" (every permission) and "Reviewer", and
-the API's `role` (`admin` / `reviewer`) maps onto them. Venue logins have the same three statuses.
+`disabled` when turned off (with who did it and when). Venue logins have the same three statuses.
+
+### Team roles (permissions)
+
+Team decision, 25 Dec 2026. Each person on the team has one role, and each role has ticks: **view,
+create, edit or delete** on each admin-panel module. The website's Roles editor (profile menu >
+System management > Roles editor) shows them as a grid.
+
+- **Admin** (built in) has every tick, including modules added later, and can't be changed. Only
+  the Admin role opens System management: the Team page, the Roles editor and system status
+  (`403 auth.admin_role_required` for anyone else).
+- **Reviewer** (built in) starts with what reviewers could always do (migration 0017). Its ticks
+  can be changed; it can't be renamed or deleted.
+- **Other roles are made, renamed and deleted only with the script** (`create-role`,
+  `rename-role`, `delete-role` below), never on a screen. A new role starts with no ticks. A role
+  someone still has can't be deleted.
+- Every admin endpoint checks its tick: without it, `403 admin.permission_denied`. A saved change
+  works from each person's next click. `GET /admin/me` sends `permissions` (e.g. `"venues.edit"`)
+  so the website can hide what isn't allowed.
+- **Modules live in one list**, `app/modules/admin_users/permissions.py`. `GET /admin/permissions`
+  sends it and the website draws the grid from it, so a new module shows up in the Roles editor by
+  itself, unticked for every role but Admin. Give each new admin endpoint
+  `dependencies=[allow(Module.X, Action.Y)]` (or `CurrentFullAdmin` for System management);
+  `tests/modules/admin_users/test_route_guards.py` fails for an endpoint with neither.
+
+| Module | view | create | edit | delete |
+|---|---|---|---|---|
+| `dashboard` | `GET /admin/overview` | | | |
+| `venue_applications` | list, one application | | approve, reject | |
+| `venues` | list, venue page, scans | | details, location, status, owner-login help, rewards switch and access requests | |
+| `notchs` | `GET /admin/notchs` | | | revoke a Notch |
+| `customers` | `GET /admin/customers` | | block or unblock | delete their data |
+| `claims` | queue, one claim, photo | | approve, reject | |
+| `rewards` | `GET /admin/rewards` | | approve, turn down | |
+| `redemptions` | every venue's claims, a venue's last 30 days | | | |
+| `tags` | list, one tag | add | change | delete |
+| `audit_log` | `GET /admin/audit-logs` | | | |
+
+The "Who" column in the tables of this README says who could do it before roles; this table is
+what the API checks now.
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /admin/permissions` | Admin role | The modules, each with its actions and what each allows (`[{module, label, actions: [{action, description}]}]`) |
+| `GET /admin/roles` | Admin role | Every role, Admin first: `admin_role_code`, `name`, `description`, `is_locked` (Admin), `member_count`, `permissions` |
+| `GET /admin/roles/{ROL-code}` | Admin role | One role. `404 admin_roles.not_found` |
+| `PUT /admin/roles/{ROL-code}/permissions` | Admin role | `{permissions: [...]}`, the full list after saving. Create, edit or delete also ticks the module's view. `409 admin_roles.locked` for Admin, `422 admin_roles.permission_unknown` for a key not in the list. Audited as `admin_role.permissions_changed` with the ticks before and after |
+
+### Venue roles (permissions)
+
+Team decision, 25 Dec 2026. The same Roles editor has a **Venue** group: the Admin role ticks what
+a venue login may do on the venue site, module by module. One role covers **every venue at once**;
+today that is **Venue owner** (every venue has one login, its owner). Venue manager comes in
+Phase 2.
+
+- Venue owner starts with every tick (migration 0018), so no venue loses anything.
+- **Account** (`GET /venue/me`, change password, change email) is always allowed and never a tick,
+  so a venue can always reach its own login. It is in the grid as a greyed-out row
+  (`always_on: true`).
+- Every other venue endpoint checks its tick: without it, `403 venue.permission_denied`. A saved
+  change works from each venue's next click. `GET /venue/me` sends `permissions`.
+- Whatever is ticked, a venue only ever sees and changes its own place.
+- **Modules live in one list**, `app/modules/venues/permissions.py`, sent by
+  `GET /admin/venue-permissions`; the website draws the grid from it. Give each new venue endpoint
+  `dependencies=[venue_allow(VenueModule.X, Action.Y)]`, and the owner its ticks in a migration;
+  `tests/modules/admin_users/test_route_guards.py` fails for a venue endpoint without one.
+
+| Module | view | create | edit | delete |
+|---|---|---|---|---|
+| `insights` | overview, scans, guests | | | |
+| `profile` | `GET /venue/profile` | | `PATCH /venue/profile` | |
+| `billing` | `GET /venue/billing` | | | |
+| `menu_tags` | `GET /venue/tags`, `/venue/items` | | `PUT /venue/tags`, `/venue/items` | |
+| `counter_phone` | `GET /venue/counter` | pairing link | rename | remove |
+| `rewards` | `GET /venue/rewards` | suggest a reward, ask for rewards access | resend a turned-down reward, switch one on or off | |
+| `redemptions` | today's claimed rewards | | check a code, give, refuse | |
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /admin/venue-permissions` | Admin role | The venue grid's rows (same shape as `GET /admin/permissions`), then Account with `always_on: true` |
+| `GET /admin/venue-roles` | Admin role | `[{role: "owner", name: "Venue owner", member_count, permissions}]`. `member_count` counts venue logins that aren't turned off |
+| `PUT /admin/venue-roles/{role}/permissions` | Admin role | `{permissions: [...]}`, the full list; changes every venue. Create, edit or delete also ticks the module's view. `404 venue_roles.not_found` for any role but `owner`, `422 venue_roles.permission_unknown`. Audited as `venue_role.permissions_changed` with the ticks before and after |
 
 ## Command-line tasks
 
@@ -371,6 +451,10 @@ the API's `role` (`admin` / `reviewer`) maps onto them. Venue logins have the sa
 docker compose exec api python -m app.cli seed            # Ahmedabad + areas; safe to repeat
 docker compose exec api python -m app.cli create-admin --email you@notchs.com --name "Your Name"
 docker compose exec api python -m app.cli admin-link --email you@notchs.com   # new set-password link
+docker compose exec api python -m app.cli list-roles                # team roles and their ticks
+docker compose exec api python -m app.cli create-role --name "Support" --description "..."
+docker compose exec api python -m app.cli rename-role --name "Support" --to "Customer care"
+docker compose exec api python -m app.cli delete-role --name "Support"   # only if nobody has it
 ```
 
 They use the database and schema in `.env`. `create-admin` prints the set-password link (and emails
@@ -546,7 +630,7 @@ only add and read rows, never change or delete them. The table is split by month
   used, a bad or blocked link (kept), profile edits by field name only, the photo, leaderboard
   visibility, phone change started, done or refused, deleting their own account (`by: self`;
   support deletions say `by: support`), starting a claim and sending its bill photo, adding who
-  invited them). Admins helping a venue owner log in (`venue_member.link_sent`, `.email_changed`, `.signed_out`, `.unblocked`) and automatic logouts (`auth.session_expired`, actor `system`, reason `idle` or `max_age`). Messages from WhatsApp have no IP address. Admins made with `python -m app.cli`
+  invited them). Admins helping a venue owner log in (`venue_member.link_sent`, `.email_changed`, `.signed_out`, `.unblocked`) and automatic logouts (`auth.session_expired`, actor `system`, reason `idle` or `max_age`). Messages from WhatsApp have no IP address. Team roles: ticks saved in the Roles editor (`admin_role.permissions_changed`), and roles made, renamed or deleted with the script (`admin_role.created`, `.renamed`, `.deleted`, actor `system`); a person's role change (`admin.updated`) names the role. Venue role ticks saved in the Roles editor (`venue_role.permissions_changed`, about `owner`). Admins made with `python -m app.cli`
   or from `FIRST_ADMIN_*` at startup are recorded with the actor `system`.
 - **Keeping:** 2 years. The app can't delete rows; removing old months (and adding the months
   after December 2027) is a job still to build. Later rows go to the default part of the table
@@ -554,7 +638,7 @@ only add and read rows, never change or delete them. The table is split by month
 
 | Endpoint | Who | Notes |
 |---|---|---|
-| `GET /admin/audit-logs` | Admins (not reviewers) | Newest first, paginated. Filters: `actor_type`; `actor` (an `ADM-` code, a `VEN-` code for that venue's logins and counter phone, or a customer's `@handle`); `about` (any public code, or a `@handle`; a `VEN-` code also finds its Notchs and its logins); `action` (exact, or a group ending in a dot, e.g. `auth.`); `since` and `until` (default: the last 30 days, at most a year apart, else `422 audit.range_invalid`). An unknown `actor` or `about` finds nothing. People are shown by code, handle or venue (`actor.ref`, `actor.name`, `entity_ref`), never by internal id |
+| `GET /admin/audit-logs` | `audit_log.view` (Admin role by default) | Newest first, paginated. Filters: `actor_type`; `actor` (an `ADM-` code, a `VEN-` code for that venue's logins and counter phone, or a customer's `@handle`); `about` (any public code, or a `@handle`; a `VEN-` code also finds its Notchs and its logins); `action` (exact, or a group ending in a dot, e.g. `auth.`); `since` and `until` (default: the last 30 days, at most a year apart, else `422 audit.range_invalid`). An unknown `actor` or `about` finds nothing. People are shown by code, handle or venue (`actor.ref`, `actor.name`, `entity_ref`), never by internal id |
 
 ## Customer profile (passport)
 
@@ -574,6 +658,14 @@ Logged-in customers (`nx_user_*` cookies) only, and only their own data.
 Pictures need `AWS_S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
 (a private bucket; the keys' IAM user may only put, get and delete objects in it). Without
 them uploads answer `503 passport.photo_storage_not_configured` and profiles show no photo.
+
+**Cloudflare R2 instead of AWS:** R2 speaks the S3 API, so the same settings are used, plus
+`S3_ENDPOINT_URL=https://<account id>.r2.cloudflarestorage.com` (without the bucket name, or the
+API refuses to start) and `AWS_REGION=auto`. The keys come from an R2 API token with "Object Read &
+Write" on that bucket only. Keep the bucket's public access off: pictures are only read through
+links that work for 15 minutes. Set all five values together; with `S3_ENDPOINT_URL` empty the API
+talks to AWS.
+
 Birthday treats never use WhatsApp messages we start (paid templates are not allowed).
 
 ## Deleting an account
@@ -782,6 +874,31 @@ Rules (team decisions, 21 Dec 2026):
 | `POST /admin/rewards/{reward_code}/turn-down` | Admin or reviewer | `{review_note}`, 1–300 characters, shown to the venue |
 | `GET /admin/rewards/access-requests` | Admin | Venues that asked and don't have rewards yet, oldest first |
 | `PATCH /admin/venues/{venue_code}/rewards` | Admin | `{rewards_enabled}` |
+
+### Redemptions for the team (view only)
+
+The team only looks at claims (team decision, 26 Dec 2026): nobody on the team gives, refuses or
+cancels one. Codes run out on their own and the venue refuses at the counter. Both endpoints need
+the `redemptions.view` tick, which only the Admin role has at first.
+
+- Customers show by `@handle` only (none once they deleted their data), never a phone number, and
+  the 4-digit code is never sent.
+- Dates are India days. With none given, the last 30 days; a range of more than a year, or a start
+  after the end, is `422 admin.range_invalid`.
+- A waiting code past its 10 minutes counts as `expired`, with `closed_at` at the time it ran out.
+- `totals` count every claim in the range for the venue and @handle filters, whatever the result
+  filter: `claimed`, `waiting`, `given`, `rejected`, `rejected_by_reason`, `expired`, `cancelled`,
+  `points_given`, `cost_rupees_given` (the rupee cost the venue entered for each reward given) and
+  `given_without_cost` (rewards given that have no cost entered).
+- **Warning signs** on a venue's page, from its last 30 days: `shared_codes` when at least 3
+  claims were refused for "a different person" and that is at least 1 in 5 of the claims it
+  decided; `many_expired` when at least 5 codes ran out and that is at least 3 in 10 claims.
+  They are hints for the team to talk to the venue; nothing happens by itself.
+
+| Endpoint | Tick | Notes |
+|---|---|---|
+| `GET /admin/redemptions?venue_code=&status=&handle=&since=&until=&page=&size=` | `redemptions.view` | Newest first, paginated, plus `since`, `until` and `totals`. Each row: `redemption_code`, `claimed_at`, `venue_code`, `venue_name`, `reward_code`, `reward_name`, `customer_handle`, `points`, `status` (`waiting`, `given`, `rejected`, `expired`, `cancelled`), `reject_reason`, `closed_at` |
+| `GET /admin/venues/{venue_code}/redemptions` | `redemptions.view` | `{venue_code, since, until, totals, warnings: [{kind, count, message}]}` for the last 30 days. `404` for an unknown venue |
 
 ## Dropdowns
 

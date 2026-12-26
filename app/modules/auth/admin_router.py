@@ -10,6 +10,7 @@ from app.common.http import client_ip, user_agent
 from app.common.schemas import CustomResponse
 from app.jobs.email import EmailQueue, get_email_queue
 from app.modules.admin_users.models import AdminUser
+from app.modules.admin_users.role_service import ordered
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import actor, visitor
 from app.modules.auth.admin_auth import AdminAuthService
@@ -46,6 +47,9 @@ def _me(admin: AdminUser, login: PasswordLogin[AdminUser] | None = None) -> Admi
         name=admin.name,
         email=admin.email,
         role=admin.access,
+        role_code=admin.role.admin_role_code,
+        role_name=admin.role.name,
+        permissions=ordered(admin.permissions),
         session=SessionOut(access_expires_at=login.session.access_expires_at) if login else None,
     )
 
