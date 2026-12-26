@@ -1,6 +1,7 @@
-"""`/admin/*` for the Notchs team (admin login, `nx_admin_*` cookies). Viewing and removing
-Notchs needs any admin; status changes need the `admin` role."""
+"""`/admin/*` for the Notchs team (admin login, `nx_admin_*` cookies). Each endpoint needs its
+tick in the person's role (admin_users/permissions.py); system status needs the Admin role."""
 
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request
@@ -10,10 +11,13 @@ from app.clients.google_maps import GoogleMapsClient, get_google_maps_client
 from app.common.dependencies import DBSession, Pagination, RedisClient
 from app.common.schemas import CustomResponse, PaginatedResponse
 from app.jobs.email import EmailQueue, get_email_queue
+from app.modules.admin_panel.redemptions import RedemptionsService
 from app.modules.admin_panel.schemas import (
     AdminCustomerRow,
     AdminNotchRow,
+    AdminRedemptionsOut,
     AdminVenueDetailOut,
+    AdminVenueRedemptionsOut,
     AdminVenueRow,
     CustomerDeleteIn,
     CustomerStatusIn,
@@ -37,6 +41,7 @@ from app.modules.admin_users.permissions import Action, Module
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import actor
 from app.modules.auth.dependencies import CurrentAdmin, CurrentFullAdmin, allow
+from app.modules.rewards.models import RedemptionStatus
 from app.modules.scans.models import VisitStatus
 from app.modules.users.models import UserStatus
 from app.modules.venues.models import VenueStatus
@@ -60,6 +65,13 @@ def get_venue_login_help(session: DBSession, redis: RedisClient) -> VenueLoginHe
 
 
 LoginHelpDep = Annotated[VenueLoginHelpService, Depends(get_venue_login_help)]
+
+
+def get_redemptions_service(session: DBSession) -> RedemptionsService:
+    return RedemptionsService(session)
+
+
+RedemptionsDep = Annotated[RedemptionsService, Depends(get_redemptions_service)]
 EmailQueueDep = Annotated[EmailQueue, Depends(get_email_queue)]
 
 
@@ -264,6 +276,45 @@ async def revoke(
         message="Notch removed.",
         data=await panel.revoke(who, venue_code, notch_no, body.reason),
     )
+
+
+@router.get(
+    "/redemptions",
+    dependencies=[allow(Module.REDEMPTIONS, Action.VIEW)],
+    response_model=CustomResponse[AdminRedemptionsOut],
+    summary="Reward claims at every venue, newest first, with totals (view only)",
+)
+async def redemptions(
+    _: CurrentAdmin,
+    claims: RedemptionsDep,
+    pagination: Pagination,
+    venue_code: Annotated[str | None, Query(pattern=r"^VEN-[0-9A-Z]{8}$")] = None,
+    status: RedemptionStatus | None = None,
+    handle: Annotated[str | None, Query(pattern=r"^@?[a-z0-9._]{3,30}$")] = None,
+    since: date | None = None,
+    until: date | None = None,
+) -> CustomResponse[AdminRedemptionsOut]:
+    data = await claims.list(
+        pagination,
+        venue_code=venue_code,
+        status=status,
+        handle=handle.removeprefix("@") if handle else None,
+        since=since,
+        until=until,
+    )
+    return CustomResponse(message="OK", data=data)
+
+
+@router.get(
+    "/venues/{venue_code}/redemptions",
+    dependencies=[allow(Module.REDEMPTIONS, Action.VIEW)],
+    response_model=CustomResponse[AdminVenueRedemptionsOut],
+    summary="A venue's reward claims over the last 30 days, with warning signs (view only)",
+)
+async def venue_redemptions(
+    venue_code: VenueCode, _: CurrentAdmin, claims: RedemptionsDep
+) -> CustomResponse[AdminVenueRedemptionsOut]:
+    return CustomResponse(message="OK", data=await claims.venue_summary(venue_code))
 
 
 @router.get(

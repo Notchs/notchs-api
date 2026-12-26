@@ -49,3 +49,8 @@ class AdminVenueLoginNotFoundException(NotFoundException):
 class AdminVenueLoginDisabledException(ConflictException):
     error_code = "admin.venue_login_disabled"
     message = "This login is turned off. Turn it on before sending a link."
+
+
+class AdminRangeInvalidException(UnprocessableException):
+    error_code = "admin.range_invalid"
+    message = "Pick a start date on or before the end date, at most a year apart."

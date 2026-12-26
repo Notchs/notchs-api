@@ -29,6 +29,7 @@ class Module(StrEnum):
     CUSTOMERS = "customers"
     CLAIMS = "claims"
     REWARDS = "rewards"
+    REDEMPTIONS = "redemptions"
     TAGS = "tags"
     AUDIT_LOG = "audit_log"
 
@@ -83,6 +84,10 @@ MODULES: dict[Module, ModuleInfo] = {
             Action.VIEW: "See rewards venues sent for review",
             Action.EDIT: "Approve or turn down rewards",
         },
+    ),
+    Module.REDEMPTIONS: ModuleInfo(
+        "Redemptions",
+        {Action.VIEW: "See reward claims at every venue, their results and warning signs"},
     ),
     Module.TAGS: ModuleInfo(
         "Tags & badges",

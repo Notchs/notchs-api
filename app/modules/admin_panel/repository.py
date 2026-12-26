@@ -5,10 +5,11 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import Row, Select, func, or_, select
+from sqlalchemy import Row, Select, and_, case, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.locations.models import Area, City
+from app.modules.rewards.models import Redemption, RedemptionStatus, Reward
 from app.modules.scans.models import PointsEntry, ScanSession, ScanStatus, Visit, VisitStatus
 from app.modules.users.models import User
 from app.modules.venue_applications.models import (
@@ -263,3 +264,102 @@ class AdminPanelRepository:
         return await self.session.scalar(
             select(User).where(User.handle == handle, User.deleted_at.is_(None)).with_for_update()
         )
+
+    # --- reward claims (view only, team decision 26 Dec 2026) ---------------------------------
+
+    @staticmethod
+    def _claim_status(now: datetime) -> Any:
+        """The claim's result now: a waiting code past its 10 minutes counts as expired, as
+        everywhere else (rewards/redemptions.py)."""
+        return case(
+            (
+                and_(
+                    Redemption.status == RedemptionStatus.WAITING,
+                    Redemption.expires_at <= now,
+                ),
+                literal(RedemptionStatus.EXPIRED.value),
+            ),
+            else_=Redemption.status,
+        )
+
+    @staticmethod
+    def _claims_where(
+        query: Select[Any],
+        *,
+        start: datetime,
+        end: datetime,
+        venue_code: str | None,
+        handle: str | None,
+    ) -> Select[Any]:
+        query = (
+            query.join(Venue, Venue.id == Redemption.venue_id)
+            .join(Reward, Reward.id == Redemption.reward_id)
+            # A deleted customer's claims stay, with no handle.
+            .outerjoin(User, (User.id == Redemption.user_id) & User.deleted_at.is_(None))
+            .where(Redemption.created_at >= start, Redemption.created_at < end)
+        )
+        if venue_code:
+            query = query.where(Venue.venue_code == venue_code)
+        if handle:
+            query = query.where(User.handle == handle)
+        return query
+
+    async def claims(
+        self,
+        *,
+        now: datetime,
+        start: datetime,
+        end: datetime,
+        venue_code: str | None,
+        handle: str | None,
+        status: str | None,
+        offset: int,
+        limit: int,
+    ) -> tuple[Sequence[Row[Any]], int]:
+        result = self._claim_status(now).label("result")
+        query = self._claims_where(
+            select(
+                Redemption,
+                result,
+                Venue.venue_code,
+                Venue.name.label("venue_name"),
+                Reward.reward_code,
+                Reward.name.label("reward_name"),
+                User.handle,
+            ),
+            start=start,
+            end=end,
+            venue_code=venue_code,
+            handle=handle,
+        ).order_by(Redemption.created_at.desc(), Redemption.id)
+        if status:
+            query = query.where(self._claim_status(now) == status)
+        return await _page(self.session, query, offset, limit)
+
+    async def claim_counts(
+        self,
+        *,
+        now: datetime,
+        start: datetime,
+        end: datetime,
+        venue_code: str | None = None,
+        handle: str | None = None,
+    ) -> Sequence[Row[Any]]:
+        """Per result and refusal reason: how many claims, the points, and what the rewards
+        cost the venue (where a cost was entered)."""
+        result = self._claim_status(now).label("result")
+        query = self._claims_where(
+            select(
+                result,
+                Redemption.reject_reason,
+                func.count().label("claims"),
+                func.coalesce(func.sum(Redemption.points), 0).label("points"),
+                func.coalesce(func.sum(Reward.cost_rupees), 0).label("cost"),
+                func.count(Reward.cost_rupees).label("with_cost"),
+            ),
+            start=start,
+            end=end,
+            venue_code=venue_code,
+            handle=handle,
+        ).group_by(result, Redemption.reject_reason)
+        return (await self.session.execute(query)).all()
