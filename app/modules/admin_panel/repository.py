@@ -2,12 +2,13 @@
 
 import uuid
 from collections.abc import Sequence
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Any
 
 from sqlalchemy import Row, Select, and_, case, func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.common.time import IST
 from app.modules.locations.models import Area, City
 from app.modules.rewards.models import Redemption, RedemptionStatus, Reward
 from app.modules.scans.models import PointsEntry, ScanSession, ScanStatus, Visit, VisitStatus
@@ -118,6 +119,16 @@ class AdminPanelRepository:
             .group_by(Visit.venue_id)
             .subquery()
         )
+        scans = (
+            select(
+                ScanSession.venue_id,
+                func.count().label("week"),
+                func.count().filter(ScanSession.status == ScanStatus.REJECTED).label("refused"),
+            )
+            .where(ScanSession.created_at >= datetime.combine(week_ago, time(), IST))
+            .group_by(ScanSession.venue_id)
+            .subquery()
+        )
         query = (
             select(
                 Venue,
@@ -126,6 +137,8 @@ class AdminPanelRepository:
                 CounterDevice.last_seen_at,
                 func.coalesce(counts.c.total, 0).label("total_notchs"),
                 func.coalesce(counts.c.week, 0).label("notchs_last_7_days"),
+                func.coalesce(scans.c.week, 0).label("scans_last_7_days"),
+                func.coalesce(scans.c.refused, 0).label("refused_scans_last_7_days"),
             )
             .outerjoin(Area, Area.id == Venue.area_id)
             .outerjoin(
@@ -133,6 +146,7 @@ class AdminPanelRepository:
                 (CounterDevice.venue_id == Venue.id) & CounterDevice.revoked_at.is_(None),
             )
             .outerjoin(counts, counts.c.venue_id == Venue.id)
+            .outerjoin(scans, scans.c.venue_id == Venue.id)
             .where(Venue.deleted_at.is_(None))
             .order_by(Venue.created_at.desc(), Venue.id)
         )

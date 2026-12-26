@@ -30,6 +30,8 @@ from app.modules.admin_panel.schemas import (
     AdminCounterOut,
     AdminCustomerRow,
     AdminNotchRow,
+    AdminScanRecord,
+    AdminScansOut,
     AdminVenueDetailOut,
     AdminVenueLoginOut,
     AdminVenueRow,
@@ -44,10 +46,13 @@ from app.modules.leaderboards.service import LeaderboardService
 from app.modules.locations.models import Area
 from app.modules.referrals.service import cancel_for_removed_visit
 from app.modules.rewards.redemptions import cancel_waiting_codes
-from app.modules.scans.models import Visit, VisitStatus
+from app.modules.scans.models import ScanStatus, Visit, VisitStatus
 from app.modules.tags.repository import TagRepository
 from app.modules.users.deletion import delete_customer
 from app.modules.users.models import User, UserStatus
+from app.modules.venue_insights.repository import InsightsRepository
+from app.modules.venue_insights.schemas import Range
+from app.modules.venue_insights.service import MAX_SCANS, scan_totals, scans_since
 from app.modules.venues.counters import ONLINE_WITHIN
 from app.modules.venues.models import CounterDevice, Venue, VenueMember, VenueStatus
 from app.modules.venues.profile import VenueProfileService
@@ -112,6 +117,8 @@ class AdminPanelService:
                 counter_last_seen_at=row.last_seen_at,
                 total_notchs=row.total_notchs,
                 notchs_last_7_days=row.notchs_last_7_days,
+                scans_last_7_days=row.scans_last_7_days,
+                refused_scans_last_7_days=row.refused_scans_last_7_days,
                 latitude=row.Venue.latitude,
                 longitude=row.Venue.longitude,
             )
@@ -149,6 +156,38 @@ class AdminPanelService:
             application_code=await self.repository.application_code_of(venue.id),
             counter=_counter_out(counter, now) if counter else None,
             logins=[_login_out(m) for m in await self.repository.logins_of(venue.id)],
+        )
+
+    async def venue_scans(
+        self, venue_code: str, range_: Range, now: datetime | None = None
+    ) -> AdminScansOut:
+        """The venue's scan attempts with the same totals it sees itself (venue_insights),
+        but customers by @handle instead of a guest number."""
+        venue = await self.repository.venue_by_code(venue_code)
+        if venue is None:
+            raise AdminVenueNotFoundException()
+        rows = await InsightsRepository(self.session).scans(
+            venue.id, scans_since(range_, now), with_handle=True
+        )
+        return AdminScansOut(
+            venue_code=venue.venue_code,
+            range=range_,
+            scan_totals=scan_totals(rows),
+            scans=[
+                AdminScanRecord(
+                    received_at=row.created_at,
+                    scan_result=(
+                        ScanStatus.VERIFIED
+                        if row.status == ScanStatus.VERIFIED
+                        else row.reject_reason
+                    ),
+                    notch_number=row.notch_no,
+                    customer_handle=row.handle,
+                    code=row.code_submitted,
+                    counter_name=row.counter_name,
+                )
+                for row in rows[:MAX_SCANS]
+            ],
         )
 
     async def update_venue(

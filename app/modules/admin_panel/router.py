@@ -16,6 +16,7 @@ from app.modules.admin_panel.schemas import (
     AdminCustomerRow,
     AdminNotchRow,
     AdminRedemptionsOut,
+    AdminScansOut,
     AdminVenueDetailOut,
     AdminVenueRedemptionsOut,
     AdminVenueRow,
@@ -44,6 +45,7 @@ from app.modules.auth.dependencies import CurrentAdmin, CurrentFullAdmin, allow
 from app.modules.rewards.models import RedemptionStatus
 from app.modules.scans.models import VisitStatus
 from app.modules.users.models import UserStatus
+from app.modules.venue_insights.schemas import Range
 from app.modules.venues.models import VenueStatus
 from app.modules.venues.schemas import VenueProfileUpdate
 
@@ -111,6 +113,18 @@ async def venue_detail(
     venue_code: VenueCode, _: CurrentAdmin, panel: PanelDep
 ) -> CustomResponse[AdminVenueDetailOut]:
     return CustomResponse(message="OK", data=await panel.venue_detail(venue_code))
+
+
+@router.get(
+    "/venues/{venue_code}/scans",
+    dependencies=[allow(Module.VENUES, Action.VIEW)],
+    response_model=CustomResponse[AdminScansOut],
+    summary="A venue's scan attempts over 7 or 30 days: totals, and each attempt by @handle",
+)
+async def venue_scans(
+    venue_code: VenueCode, _: CurrentAdmin, panel: PanelDep, range: Range = Range.WEEK
+) -> CustomResponse[AdminScansOut]:
+    return CustomResponse(message="OK", data=await panel.venue_scans(venue_code, range))
 
 
 @router.patch(

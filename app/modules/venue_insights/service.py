@@ -53,6 +53,23 @@ def _midnight(day: date) -> datetime:
     return datetime.combine(day, time(), IST)
 
 
+def scans_since(range_: Range, now: datetime | None = None) -> datetime:
+    """Midnight India time at the start of the range (today and the days before it)."""
+    now = now or datetime.now(UTC)
+    return _midnight(ist_date(now) - timedelta(days=range_.days - 1))
+
+
+def scan_totals(rows: Sequence[Row[Any]]) -> ScanTotals:
+    """Attempts, verified and refusals by reason. Shared with the admin view
+    (admin_panel) so the team and the venue see the same numbers."""
+    refused = Counter(r.reject_reason for r in rows if r.status != ScanStatus.VERIFIED)
+    return ScanTotals(
+        total_scans=len(rows),
+        verified=len(rows) - sum(refused.values()),
+        refused=dict(refused),
+    )
+
+
 def _returning_rate(visits: Sequence[Row[Any]]) -> int | None:
     guests = {v.user_id for v in visits}
     if not guests:
@@ -142,18 +159,11 @@ class InsightsService:
     async def scans(
         self, venue_id: uuid.UUID, range_: Range, now: datetime | None = None
     ) -> ScansOut:
-        now = now or datetime.now(UTC)
-        start = ist_date(now) - timedelta(days=range_.days - 1)
-        rows = await self.repository.scans(venue_id, _midnight(start))
-        refused = Counter(r.reject_reason for r in rows if r.status != ScanStatus.VERIFIED)
+        rows = await self.repository.scans(venue_id, scans_since(range_, now))
         numbers = await self.repository.guest_numbers(venue_id)
         return ScansOut(
             range=range_,
-            scan_totals=ScanTotals(
-                total_scans=len(rows),
-                verified=len(rows) - sum(refused.values()),
-                refused=dict(refused),
-            ),
+            scan_totals=scan_totals(rows),
             scans=[_scan_record(row, numbers) for row in rows[:MAX_SCANS]],
         )
 
