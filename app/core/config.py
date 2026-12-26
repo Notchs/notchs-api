@@ -110,6 +110,8 @@ class Settings(BaseSettings):
 
     # S3 bucket for uploads (customer profile pictures). Private bucket; links are signed and
     # short-lived. Without a bucket and keys, uploads answer "not set up yet".
+    # S3_ENDPOINT_URL is for S3-compatible storage such as Cloudflare R2; empty = AWS S3.
+    S3_ENDPOINT_URL: str | None = None
     AWS_S3_BUCKET: str | None = None
     AWS_REGION: str = "ap-south-1"
     AWS_ACCESS_KEY_ID: str | None = None
@@ -174,6 +176,17 @@ class Settings(BaseSettings):
         if not value.startswith(("redis://", "rediss://", "unix://")):
             raise ValueError("REDIS_URL must start with redis://, rediss:// or unix://")
         return value
+
+    @field_validator("S3_ENDPOINT_URL")
+    @classmethod
+    def _check_s3_endpoint(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        url = value.strip().rstrip("/")
+        # Cloudflare's dashboard shows the address with the bucket name at the end.
+        if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?", url):
+            raise ValueError("S3_ENDPOINT_URL must be https://<host>, without the bucket name")
+        return url
 
     @field_validator("DATABASE_URL", "MIGRATION_DATABASE_URL")
     @classmethod

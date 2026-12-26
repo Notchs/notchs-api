@@ -657,6 +657,14 @@ Logged-in customers (`nx_user_*` cookies) only, and only their own data.
 Pictures need `AWS_S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
 (a private bucket; the keys' IAM user may only put, get and delete objects in it). Without
 them uploads answer `503 passport.photo_storage_not_configured` and profiles show no photo.
+
+**Cloudflare R2 instead of AWS:** R2 speaks the S3 API, so the same settings are used, plus
+`S3_ENDPOINT_URL=https://<account id>.r2.cloudflarestorage.com` (without the bucket name, or the
+API refuses to start) and `AWS_REGION=auto`. The keys come from an R2 API token with "Object Read &
+Write" on that bucket only. Keep the bucket's public access off: pictures are only read through
+links that work for 15 minutes. Set all five values together; with `S3_ENDPOINT_URL` empty the API
+talks to AWS.
+
 Birthday treats never use WhatsApp messages we start (paid templates are not allowed).
 
 ## Deleting an account
