@@ -1,4 +1,6 @@
-"""Private file storage on S3 (customer profile pictures).
+"""Private file storage on AWS S3 or Cloudflare R2 (customer profile pictures).
+
+R2 speaks the S3 API: S3_ENDPOINT_URL points there, and empty means AWS.
 
 The bucket stays private ("Block all public access" on). Files are read through signed links that
 work for a few minutes, so a link copied from the app stops working soon after. boto3 is
@@ -37,10 +39,23 @@ class PhotoStorage:
     @cached_property
     def _client(self) -> Any:
         import boto3  # imported here: only needed once storage is set up
+        from botocore.config import Config
 
         assert settings.AWS_SECRET_ACCESS_KEY is not None
+        config = None
+        if settings.S3_ENDPOINT_URL:
+            # Not AWS: always sign with version 4 (the only one R2 takes), keep the bucket in the
+            # path, and leave out AWS's optional checksums.
+            config = Config(
+                signature_version="s3v4",
+                s3={"addressing_style": "path"},
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
+            )
         return boto3.client(
             "s3",
+            endpoint_url=settings.S3_ENDPOINT_URL,
+            config=config,
             region_name=settings.AWS_REGION,
             aws_access_key_id=settings.AWS_ACCESS_KEY_ID,
             aws_secret_access_key=settings.AWS_SECRET_ACCESS_KEY.get_secret_value(),
