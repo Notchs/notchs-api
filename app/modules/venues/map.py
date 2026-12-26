@@ -1,8 +1,10 @@
-"""The public map: a city's live places as GeoJSON points, with their rank.
+"""The public map: a city's places as GeoJSON points, with their rank.
 
-A place shows only when it is live (`counter_live`), its owner left `visible_on_discover` on, it
-has coordinates and it is not deleted. Ranks come from real visits (venues/ranking.py). Real rows
-only: nothing is added or made up.
+A place shows when it is live (`counter_live`) or paused by the team, its owner left
+`visible_on_discover` on, it has coordinates and it is not deleted. Paused places are marked
+`is_open: false` for the website to grey out as "temporarily closed" (team decision, 25 Dec 2026):
+they have no rank and come after the open ones, and the open places are ranked among themselves.
+Ranks come from real visits (venues/ranking.py). Real rows only: nothing is added or made up.
 
 Each city's answer is kept in Redis for CACHE_SECONDS, so the visits are not re-counted on every
 call. Without Redis the map still works: it is just counted every time.
@@ -27,7 +29,7 @@ from app.modules.venues.map_schemas import (
     MapVenueProperties,
     VenueMapOut,
 )
-from app.modules.venues.models import VenueCategory
+from app.modules.venues.models import VenueCategory, VenueStatus
 from app.modules.venues.ranking import assign_ranks
 from app.modules.venues.repository import VenueRepository
 
@@ -43,7 +45,9 @@ def cache_key(city_slug: str, category: VenueCategory | None) -> str:
 
 
 def to_feature(row: Any, rank: int | None) -> MapVenueFeature:
-    """One row from `VenueRepository.list_on_map` (always located) as a GeoJSON point."""
+    """One row from `VenueRepository.list_on_map` (always located) as a GeoJSON point. A paused
+    place never has a rank."""
+    is_open = row.status == VenueStatus.COUNTER_LIVE
     return MapVenueFeature(
         geometry=MapPoint(coordinates=(float(row.longitude), float(row.latitude))),
         properties=MapVenueProperties(
@@ -52,7 +56,8 @@ def to_feature(row: Any, rank: int | None) -> MapVenueFeature:
             slug=row.slug,
             category=row.category,
             area=row.area,
-            rank=rank,
+            rank=rank if is_open else None,
+            is_open=is_open,
         ),
     )
 
@@ -61,9 +66,15 @@ def to_map_city(city: City) -> MapCity:
     return MapCity(slug=city.slug, name=city.name, center=lng_lat(city.latitude, city.longitude))
 
 
-def _order(feature: MapVenueFeature) -> tuple[bool, int, str]:
+def _order(feature: MapVenueFeature) -> tuple[bool, bool, int, str]:
+    """Open places first (ranked best first, then unranked A to Z), then closed ones A to Z."""
     rank = feature.properties.rank
-    return (rank is None, rank or 0, feature.properties.name.casefold())
+    return (
+        not feature.properties.is_open,
+        rank is None,
+        rank or 0,
+        feature.properties.name.casefold(),
+    )
 
 
 class VenueMapService:
@@ -112,9 +123,11 @@ class VenueMapService:
             category=category.value if category is not None else None,
             limit=MAX_VENUES_ON_MAP,
         )
+        # Only open places compete for ranks.
+        open_rows = [row for row in rows if row.status == VenueStatus.COUNTER_LIVE]
         scores = await self.repo.visit_scores(
-            [row.id for row in rows], today or ist_date(datetime.now(UTC))
+            [row.id for row in open_rows], today or ist_date(datetime.now(UTC))
         )
-        ranks = assign_ranks((row.id, row.category, scores.get(row.id)) for row in rows)
+        ranks = assign_ranks((row.id, row.category, scores.get(row.id)) for row in open_rows)
         features = sorted((to_feature(row, ranks.get(row.id)) for row in rows), key=_order)
         return VenueMapOut(city=to_map_city(city), venues=MapVenueCollection(features=features))

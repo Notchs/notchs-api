@@ -17,6 +17,7 @@ def _row(**overrides) -> SimpleNamespace:
         "latitude": Decimal("23.033863"),
         "longitude": Decimal("72.585022"),
         "area": "SBR",
+        "status": "counter_live",
     }
     return SimpleNamespace(**(data | overrides))
 
@@ -38,8 +39,14 @@ def test_a_feature_carries_only_what_a_pin_needs() -> None:
             "category": "cafe",
             "area": "SBR",
             "rank": 3,
+            "is_open": True,
         },
     }
+
+
+def test_a_paused_place_is_closed_and_never_ranked() -> None:
+    properties = to_feature(_row(status="paused"), 3).properties
+    assert (properties.is_open, properties.rank) == (False, None)
 
 
 def test_a_place_without_an_area_still_shows() -> None:

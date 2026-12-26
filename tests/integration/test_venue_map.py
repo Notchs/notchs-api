@@ -98,7 +98,7 @@ def names(body: dict) -> list[str]:
     return [f["properties"]["name"] for f in body["data"]["venues"]["features"]]
 
 
-async def test_shows_only_live_visible_located_places_in_that_city(
+async def test_shows_open_and_paused_visible_located_places_in_that_city(
     api: AsyncClient, db: AsyncSession
 ) -> None:
     city = await add_city(db)
@@ -120,7 +120,9 @@ async def test_shows_only_live_visible_located_places_in_that_city(
 
     assert response.status_code == 200
     body = response.json()
-    assert names(body) == ["Kahwa House"]
+    # Paused by the team: still shown, greyed out (team decision, 25 Dec 2026). Never-live,
+    # closed, hidden, unlocated, deleted and other cities' places are not.
+    assert names(body) == ["Kahwa House", "Paused Cafe"]
     assert body["data"]["city"] == {
         "slug": city.slug,
         "name": "Ahmedabad",
@@ -136,8 +138,11 @@ async def test_shows_only_live_visible_located_places_in_that_city(
             "category": "cafe",
             "area": "SBR",
             "rank": None,
+            "is_open": True,
         },
     }
+    paused = body["data"]["venues"]["features"][1]["properties"]
+    assert (paused["is_open"], paused["rank"]) == (False, None)
     assert response.headers["cache-control"] == "public, max-age=300"
 
 
@@ -219,7 +224,22 @@ async def test_more_visits_rank_higher_and_places_without_visits_come_last(
     assert names(body) == ["Busy Cafe", "Quiet Cafe", "Amber Cafe"]
     assert ranks(body) == {"Busy Cafe": 1, "Quiet Cafe": 2, "Amber Cafe": None}
     properties = body["data"]["venues"]["features"][0]["properties"]
-    assert set(properties) == {"venue_code", "name", "slug", "category", "area", "rank"}
+    assert set(properties) == {"venue_code", "name", "slug", "category", "area", "rank", "is_open"}
+
+
+async def test_a_paused_place_has_no_rank_and_comes_after_the_open_ones(
+    api: AsyncClient, db: AsyncSession
+) -> None:
+    city = await add_city(db)
+    paused = await add_place(db, city, "Aardvark Cafe", status=VenueStatus.PAUSED)
+    open_ = await add_place(db, city, "Zebra Cafe")
+    await visits_by_new_customers(db, paused, 5)  # its visits don't count while it is closed
+    await visits_by_new_customers(db, open_, 1)
+
+    body = (await api.get("/venues/map", params={"city": city.slug})).json()
+
+    assert names(body) == ["Zebra Cafe", "Aardvark Cafe"]
+    assert ranks(body) == {"Zebra Cafe": 1, "Aardvark Cafe": None}
 
 
 async def test_repeat_visits_count_but_one_customer_adds_at_most_8(
