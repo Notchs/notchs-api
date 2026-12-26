@@ -292,3 +292,13 @@ class VenueBillingOut(RenamedFieldsSchema):
     founding_spots_left: int
     founding_discount_percent: int
     category_name: str
+
+
+class VenueRoleOut(BaseSchema):
+    # "owner" (Phase 2 adds "manager").
+    role: str
+    name: str
+    # Venue logins with this role that aren't turned off, across every venue.
+    member_count: int
+    # "module.action" keys, e.g. "counter_phone.delete".
+    permissions: list[str]

@@ -1,7 +1,7 @@
 """Admin Settings: the team's admin accounts, managed from the panel (role `admin` only).
 
     invite        name, email and role -> the account, and an emailed set-password link
-    change        role (admin or reviewer) and on/off; turning someone off logs them out
+    change        role (any role, by its ROL- code) and on/off; turning someone off logs them out
     new link      a fresh set-password link (older links stop working)
 
 Nobody can remove their own admin access, and there is always at least one active admin, so the
@@ -25,6 +25,7 @@ from app.modules.admin_users.exceptions import (
     AdminUserNotFoundException,
 )
 from app.modules.admin_users.models import AdminRole, AdminRoleDefinition, AdminUser
+from app.modules.admin_users.role_service import RoleService
 from app.modules.admin_users.roles import built_in_role
 from app.modules.admin_users.schemas import AdminUserIn, AdminUserOut, AdminUserUpdate
 from app.modules.audit.service import Actor, record
@@ -42,6 +43,8 @@ def admin_out(admin: AdminUser) -> AdminUserOut:
         name=admin.name,
         email=admin.email,
         role=admin.access,
+        role_code=admin.role.admin_role_code,
+        role_name=admin.role.name,
         status=AccountStatus(admin.status),
         is_active=admin.status != AccountStatus.DISABLED,
         has_password=admin.password_hash is not None,
@@ -64,10 +67,11 @@ class AdminUserService:
     ) -> tuple[AdminUserOut, EmailMessage]:
         if await self.session.scalar(select(AdminUser.id).where(AdminUser.email == body.email)):
             raise AdminEmailTakenException()
+        role = await self._role(body.role_code, body.role)
         admin = AdminUser(
             name=body.name.strip(),
             email=body.email,
-            role=await built_in_role(self.session, body.role),
+            role=role,
             invited_by_admin_id=actor.id,
         )
         self.session.add(admin)
@@ -79,10 +83,13 @@ class AdminUserService:
             "admin.invited",
             "admin_users",
             str(admin.id),
-            after={"role": body.role, "status": admin.status},
+            after={"role": role.name, "status": admin.status},
         )
         logger.info(
-            "Admin %s invited %s as %s", actor.admin_user_code, admin.admin_user_code, body.role
+            "Admin %s invited %s as %s",
+            actor.admin_user_code,
+            admin.admin_user_code,
+            role.admin_role_code,
         )
         return admin_out(admin), message
 
@@ -90,22 +97,26 @@ class AdminUserService:
         self, actor: AdminUser, code: str, body: AdminUserUpdate, *, who: Actor
     ) -> AdminUserOut:
         admin = await self._lock(code)
-        before = {"role": admin.access, "is_active": admin.status != AccountStatus.DISABLED}
-        role = body.role or admin.access
+        before = {"role": admin.role.name, "is_active": admin.status != AccountStatus.DISABLED}
+        role = (
+            await self._role(body.role_code, body.role)
+            if body.role_code is not None or body.role is not None
+            else admin.role
+        )
         was_on = admin.status != AccountStatus.DISABLED
         on = was_on if body.is_active is None else body.is_active
         loses_admin = (
             admin.access == AdminRole.ADMIN
             and admin.status == AccountStatus.ACTIVE
-            and (role != AdminRole.ADMIN or not on)
+            and (not role.is_owner or not on)
         )
         if loses_admin and admin.id == actor.id:
             raise AdminSelfChangeException()
         if loses_admin and await self._other_active_admins(admin) == 0:
             raise AdminLastAdminException()
 
-        if role != admin.access:
-            admin.role = await built_in_role(self.session, role)
+        if role.id != admin.role.id:
+            admin.role = role
         turned_off = was_on and not on
         if turned_off:
             admin.status = AccountStatus.DISABLED
@@ -123,7 +134,7 @@ class AdminUserService:
             await SessionService(self.session).end_all(
                 Subject(SubjectType.ADMIN, admin.id), RevokeReason.ACCOUNT_DISABLED
             )
-        after = {"role": role, "is_active": on}
+        after = {"role": role.name, "is_active": on}
         changed = [key for key in after if after[key] != before[key]]
         if changed:
             await record(
@@ -139,7 +150,7 @@ class AdminUserService:
             "Admin %s set %s to %s, active=%s",
             actor.admin_user_code,
             admin.admin_user_code,
-            role,
+            role.admin_role_code,
             on,
         )
         return admin_out(admin)
@@ -151,6 +162,12 @@ class AdminUserService:
         await record(self.session, who, "admin.link_sent", "admin_users", str(admin.id))
         logger.info("Admin %s sent %s a new link", actor.admin_user_code, admin.admin_user_code)
         return await self.auth.invite_email(admin)
+
+    async def _role(self, role_code: str | None, access: AdminRole | None) -> AdminRoleDefinition:
+        """The role by its ROL- code, or else the built-in Admin or Reviewer."""
+        if role_code is not None:
+            return await RoleService(self.session).by_code(role_code)
+        return await built_in_role(self.session, access or AdminRole.REVIEWER)
 
     async def _lock(self, code: str) -> AdminUser:
         admin = await self.session.scalar(

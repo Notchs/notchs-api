@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from app.modules.admin_panel.router import router as admin_panel_router
+from app.modules.admin_users.roles_router import router as admin_roles_router
 from app.modules.admin_users.router import router as admin_users_router
 from app.modules.audit.router import router as audit_logs_router
 from app.modules.auth.admin_router import router as admin_auth_router
@@ -41,6 +42,7 @@ api_router.include_router(venue_applications_router)
 api_router.include_router(dropdowns_router)
 api_router.include_router(admin_auth_router)
 api_router.include_router(admin_users_router)
+api_router.include_router(admin_roles_router)
 api_router.include_router(admin_applications_router)
 api_router.include_router(admin_panel_router)
 api_router.include_router(audit_logs_router)
