@@ -396,6 +396,7 @@ System management > Roles editor) shows them as a grid.
 | `customers` | `GET /admin/customers` | | block or unblock | delete their data |
 | `claims` | queue, one claim, photo | | approve, reject | |
 | `rewards` | `GET /admin/rewards` | | approve, turn down | |
+| `redemptions` | every venue's claims, a venue's last 30 days | | | |
 | `tags` | list, one tag | add | change | delete |
 | `audit_log` | `GET /admin/audit-logs` | | | |
 
@@ -856,6 +857,31 @@ Rules (team decisions, 21 Dec 2026):
 | `POST /admin/rewards/{reward_code}/turn-down` | Admin or reviewer | `{review_note}`, 1–300 characters, shown to the venue |
 | `GET /admin/rewards/access-requests` | Admin | Venues that asked and don't have rewards yet, oldest first |
 | `PATCH /admin/venues/{venue_code}/rewards` | Admin | `{rewards_enabled}` |
+
+### Redemptions for the team (view only)
+
+The team only looks at claims (team decision, 26 Dec 2026): nobody on the team gives, refuses or
+cancels one. Codes run out on their own and the venue refuses at the counter. Both endpoints need
+the `redemptions.view` tick, which only the Admin role has at first.
+
+- Customers show by `@handle` only (none once they deleted their data), never a phone number, and
+  the 4-digit code is never sent.
+- Dates are India days. With none given, the last 30 days; a range of more than a year, or a start
+  after the end, is `422 admin.range_invalid`.
+- A waiting code past its 10 minutes counts as `expired`, with `closed_at` at the time it ran out.
+- `totals` count every claim in the range for the venue and @handle filters, whatever the result
+  filter: `claimed`, `waiting`, `given`, `rejected`, `rejected_by_reason`, `expired`, `cancelled`,
+  `points_given`, `cost_rupees_given` (the rupee cost the venue entered for each reward given) and
+  `given_without_cost` (rewards given that have no cost entered).
+- **Warning signs** on a venue's page, from its last 30 days: `shared_codes` when at least 3
+  claims were refused for "a different person" and that is at least 1 in 5 of the claims it
+  decided; `many_expired` when at least 5 codes ran out and that is at least 3 in 10 claims.
+  They are hints for the team to talk to the venue; nothing happens by itself.
+
+| Endpoint | Tick | Notes |
+|---|---|---|
+| `GET /admin/redemptions?venue_code=&status=&handle=&since=&until=&page=&size=` | `redemptions.view` | Newest first, paginated, plus `since`, `until` and `totals`. Each row: `redemption_code`, `claimed_at`, `venue_code`, `venue_name`, `reward_code`, `reward_name`, `customer_handle`, `points`, `status` (`waiting`, `given`, `rejected`, `expired`, `cancelled`), `reject_reason`, `closed_at` |
+| `GET /admin/venues/{venue_code}/redemptions` | `redemptions.view` | `{venue_code, since, until, totals, warnings: [{kind, count, message}]}` for the last 30 days. `404` for an unknown venue |
 
 ## Dropdowns
 

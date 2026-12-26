@@ -10,7 +10,7 @@ from typing import ClassVar, Self
 from pydantic import Field, model_validator
 
 from app.common.google_maps import GoogleMapsUrl
-from app.common.schemas import BaseSchema, RenamedFieldsSchema
+from app.common.schemas import BaseSchema, PaginatedResponse, RenamedFieldsSchema
 from app.modules.auth.emails import Email
 from app.modules.users.models import UserStatus
 from app.modules.venues.schemas import Latitude, Longitude, VenueProfileOut
@@ -214,3 +214,69 @@ class VenueLoginEmailIn(BaseSchema):
 class VenueUnblockOut(BaseSchema):
     # False: there was no lock to lift.
     was_blocked: bool
+
+
+class AdminRedemptionRow(BaseSchema):
+    """One reward claim, for the team. The customer by @handle only, never their phone number,
+    and never the 4-digit code: it is only for the counter (team decision, 26 Dec 2026)."""
+
+    redemption_code: str
+    claimed_at: datetime
+    venue_code: str
+    venue_name: str
+    reward_code: str
+    reward_name: str
+    # None once the customer has deleted their account.
+    customer_handle: str | None
+    points: int
+    # waiting, given, rejected, expired or cancelled. A waiting code past its 10 minutes is
+    # already "expired" here, as everywhere else.
+    status: str
+    # stock, person, changed_mind or other; only when rejected.
+    reject_reason: str | None
+    # When it was given, refused, cancelled or ran out. None while waiting.
+    closed_at: datetime | None
+
+
+class RedemptionTotals(BaseSchema):
+    """Counted from real claims in the range (and the venue or customer filter, if any)."""
+
+    claimed: int
+    waiting: int
+    given: int
+    rejected: int
+    # Refusals by reason, e.g. {"person": 2, "stock": 1}.
+    rejected_by_reason: dict[str, int]
+    expired: int
+    cancelled: int
+    points_given: int
+    # What the rewards handed over cost the venues, from each reward's rupee cost. Rewards
+    # with no cost entered are counted in given_without_cost instead.
+    cost_rupees_given: int
+    given_without_cost: int
+
+
+class AdminRedemptionsOut(PaginatedResponse[AdminRedemptionRow]):
+    """A page of claims, newest first, with the totals for every claim matching the filters
+    (except the result filter, so the split stays visible)."""
+
+    since: date
+    until: date
+    totals: RedemptionTotals
+
+
+class RedemptionWarning(BaseSchema):
+    # shared_codes: many refusals for "a different person"; many_expired: many codes ran out.
+    kind: str
+    count: int
+    message: str
+
+
+class AdminVenueRedemptionsOut(BaseSchema):
+    """A venue's claims over the last 30 days (India time), for its admin page."""
+
+    venue_code: str
+    since: date
+    until: date
+    totals: RedemptionTotals
+    warnings: list[RedemptionWarning]
